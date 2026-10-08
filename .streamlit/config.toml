@@ -1,0 +1,6 @@
+# Streamlit settings for app.py.
+
+[server]
+# Only this laptop can open the site (not other devices on your Wi-Fi).
+# Important for the "Claude (my plan, just me)" option.
+address = "localhost"

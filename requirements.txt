@@ -1,0 +1,5 @@
+openai         # only used as a client for a local OpenAI-compatible server (Ollama / LM Studio)
+matplotlib     # draws the polygon
+python-dotenv  # optional: read settings from .env
+rich           # optional: pretty Markdown in the terminal
+streamlit      # the website (app.py)
