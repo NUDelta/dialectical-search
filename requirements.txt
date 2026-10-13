@@ -1,5 +1,6 @@
-openai         # only used as a client for a local OpenAI-compatible server (Ollama / LM Studio)
-matplotlib     # draws the polygon
-python-dotenv  # optional: read settings from .env
-rich           # optional: pretty Markdown in the terminal
-streamlit      # the website (app.py)
+openai             # only used as a client for a local OpenAI-compatible server (Ollama / LM Studio): chat + embeddings
+matplotlib         # draws the polygon (numpy comes with it; the ordering code uses it)
+python-dotenv      # optional: read settings from .env
+rich               # optional: pretty Markdown in the terminal
+streamlit>=1.40    # the website (app.py); 1.40+ for st.pills
+pytest             # optional: `pytest -q` runs test_value_search.py
