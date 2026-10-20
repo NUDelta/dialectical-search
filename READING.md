@@ -1,19 +1,23 @@
 # Reading list: the ideas behind Dialectical Search
 
-This is the literature the v2 design draws on, with full citations, what each source contributes, and where that idea shows up in the code. Book and article details were checked against the publisher's page or the journal's page where one was available; the web pieces are the ones the design conversation actually drew on, and they make good first reads.
+This is the literature the design draws on (v2 and v3), with full citations, what each source contributes, and where that idea shows up in the code. Book and article details were checked against the publisher's page or the journal's page where one was available; the web pieces are the ones the design conversation actually drew on, and they make good first reads.
 
 ## The map: idea → source → where it lives in the app
 
 | Idea | Source | In the code |
 |---|---|---|
 | An activity's value unveils itself through engagement; "I want to get better at X" is a propositional desire that can crowd out appreciation | Brewer 2009 | `PROMPT_2_VALUES`, `PROMPT_3_POLYGON` (Travis's prompts), and the whole premise |
-| Goods internal to a practice can only be recognized by someone who has taken part in it; a label handed to a newcomer is empty | MacIntyre 1981, ch. 14 | Why each card's value name is marked *tentative*, and why the person can replace it (`rename_value`, "Your word for it") |
+| Goods internal to a practice can only be recognized by someone who has taken part in it; a label handed to a newcomer is empty | MacIntyre 1981, ch. 14 | Why each card's value name is tentative, and why the person's own word can replace it (the `rename` queued change from chat; v2 had a "Your word for it" box) |
 | Newcomers act on *proleptic reasons*: provisional reasons they expect to understand later; they change by working to see differently, and by modelling themselves on who they want to become | Callard 2018 | The `find` field ("what people find there", written as a provisional reason, not a promise); the *stance* kind of invitation |
 | *Value capture*: adopting a simple external measure and letting it stand in for what you value; its pull is "value clarity" | Nguyen 2024; Nguyen 2026 | Why the design moved from *steps* (which have a completion condition and a payoff) to *invitations* (which can only be deepened); the chat rule against "I'll enjoy it once I'm good" |
 | *Striving play*: take on a goal for the sake of the struggle it gives you; games use temporary restrictions to put you in new "postures of agency" | Nguyen 2020 (after Suits 1978) | The *inversion* kind (hop 0: hold the goal you came with differently); part of the *constraint* kind |
 | The constraints-led approach: change the task's conditions so the learner explores and finds their own solution, rather than being told what to do | Newell 1986; Davids, Button & Bennett 2008; Gray 2021 | The *constraint* kind of invitation (hops 1–2) |
 | Attention as "a just and loving gaze directed upon an individual reality"; learning a language as the model of attending to something that "commands my respect" | Murdoch 1970 (after Weil 1951) | The *attention* kind of invitation (hops 1–2) |
 | Rankings reshape the institutions they measure | Espeland & Sauder 2007, 2016 | Background for value capture; not in the code |
+| Skilled people literally perceive more in the same situation: they become attuned to *affordances* (opportunities for action) that beginners cannot yet see | Gibson 1979; Fajen, Riley & Turvey 2009; Mann et al. 2007 | Empirical neighbour of the *attention* kind: an invitation to notice something is an invitation to start seeing an affordance |
+| An external focus of attention (on the effect of a movement) was long reported to beat an internal one (on the body) for learning; after correcting for publication bias the advantage mostly disappears | Wulf 2013; McKay et al. 2024 | *Not* a basis for the *attention* kind (it is about where to point attention while executing a movement, a different thing from noticing); kept only as a caution about invitations that point at the body. See §4. |
+| *Deliberate play* (informal, enjoyment-first, flexible rules) alongside deliberate practice; early sampling supports both staying in a sport and later expertise | Côté 1999; Côté, Baker & Abernethy 2007 | The closest empirical cousin of the whole premise: varied, playful engagement is not a detour from getting good |
+| Intrinsic motivation rests on autonomy, competence and relatedness | Ryan & Deci 2000, 2017 | Why the person moves the focus themselves, why chat queues rather than applies, and why community values sit on the polygon |
 
 The ordering of the walk around the polygon (inversion at the focus, constraint and attention next to it, stance on the far side) is the design's own synthesis of the above: an inversion works on the goal the person already has, so it is the smallest step; constraints and attention are concrete enough to try on a neighbouring value; a borrowed stance is what reaches a value the person can't yet see from where they stand.
 
@@ -35,7 +39,7 @@ MacIntyre, Alasdair. *After Virtue: A Study in Moral Theory*. Notre Dame, IN: Un
 
 **The idea.** A practice has *internal goods* (which can only be had by doing the practice, and can only be specified in terms of it) and *external goods* (money, status, candy for the child learning chess, which can be had other ways). The part that matters most here: internal goods "can only be identified and recognized by the experience of participating in the practice in question." People without that experience are not competent judges of them.
 
-**In the app.** This is the deepest reason "joy and fun" failed as a vertex in the basketball run: the app named a good the person had no experience to recognize, so the name was empty. It's also why every value name on a card is treated as tentative, and why the person can replace it with their own word once they've been there (`rename_value` in `value_search.py`; the "Your word for it" box in `app.py`). The chat prompt passes the person's own words back to the model, so later turns use their vocabulary.
+**In the app.** This is the deepest reason "joy and fun" failed as a vertex in the basketball run: the app named a good the person had no experience to recognize, so the name was empty. It's also why every value name on a card is treated as tentative, and why the person's own word can replace it once they've been there (in v3, chat queues a `rename` when they give a better word; the reflections are where that word usually comes from). The chat prompt passes the person's own words back to the model, so later turns use their vocabulary.
 
 **Start here.** A clean excerpt of the chess passage: https://prismatically.blog/2019/09/10/after-virtue-alasdair-macintyre/ · An appreciation focused on practices and internal goods: https://theprofessorandmarianne.substack.com/p/alasdair-macintyre-an-appreciation · On what is lost when a practice is reduced to credentials: https://blogs.ed.ac.uk/marginalia/2026/05/03/missing-the-point/
 
@@ -110,7 +114,61 @@ See *Aspiration* above. The aspirant "brings that person into being" by modellin
 
 ---
 
-## 3. Things worth reading next (not yet in the design)
+## 3. How solid each part is
+
+Travis asked whether the invitation kinds are grounded in the literature. Split by what kind of support each has:
+
+- **Empirically studied.** The constraints-led approach (Newell 1986; Davids, Button & Bennett 2008) has a research literature in motor learning, though how far it beats traditional coaching is still argued. Perceptual expertise in sport (Mann et al. 2007) is a meta-analysis of 42 studies, and affordance attunement (Fajen, Riley & Turvey 2009) is the ecological-dynamics account of it. Wulf's attentional-focus work (2013) is a large body of experiments, but a 2024 reanalysis of seven meta-analyses found the external-focus advantage mostly disappears once publication bias is corrected (McKay et al. 2024), and it measures something different from the *attention* kind in any case (see §4). Côté's deliberate play and the DMSP are supported by retrospective studies of athletes' development. Self-determination theory has decades of experiments and field studies. All of this is about learning skills or staying motivated, not about expanding what someone values; it is adjacent, not on point.
+- **Philosophical, not tested.** Striving play (Nguyen 2020), attention (Murdoch 1970, Weil 1951), proleptic reasons and self-modelling (Callard 2018), internal goods (MacIntyre 1981), dialectical activity (Brewer 2009), value capture (Nguyen 2024). These are careful accounts, and the app's premise rests on them, but nobody has run them as interventions.
+- **This project's own synthesis.** Turning four of those into invitation shapes, assigning the shapes by distance from the focus, and the moment cycle (try, reflect, close) are design choices. They are hypotheses; the journals are how to check them.
+- **"What people find there."** The idea behind it is MacIntyre's. The sentences themselves are the model's guesses, not sourced from practitioners. That's the weakest part of the design and the best argument for search grounding next.
+
+## 4. Adjacent empirical work (added in v3, citations verified)
+
+### Perceptual attunement: Gibson, Fajen, Mann (the empirical neighbour of the *attention* kind; added Oct 2026)
+Gibson, James J. *The Ecological Approach to Visual Perception*. Boston: Houghton Mifflin, 1979. (Ch. 8, "The Theory of Affordances.")
+
+Fajen, Brett R., Michael A. Riley, and Michael T. Turvey. "Information, Affordances, and the Control of Action in Sport." *International Journal of Sport Psychology* 40, no. 1 (2009): 79–107.
+
+Mann, Derek T. Y., A. Mark Williams, Paul Ward, and Christopher M. Janelle. "Perceptual-Cognitive Expertise in Sport: A Meta-Analysis." *Journal of Sport and Exercise Psychology* 29, no. 4 (2007): 457–478. https://doi.org/10.1123/jsep.29.4.457
+
+**The idea.** An *affordance* is what a situation offers for action: a gap between two defenders is a passing lane, but only for a player fast and skilled enough to use it (Gibson). Skill is partly becoming *attuned* to the affordances that matter (Fajen, Riley & Turvey), and experts really do see more: across 42 studies, expert athletes picked up the relevant cues faster and more accurately and looked at the scene differently, with fewer, longer fixations (Mann et al.).
+
+**In the app.** This is the empirical version of the premise that a beginner cannot search for goods they cannot yet perceive, and it is the evidence the *attention* kind rests on alongside Murdoch and Weil: "keep an eye on where the ball comes off the rim" is an invitation to start seeing an affordance. It is adjacent evidence (about perceiving opportunities for action, not about what people come to value), so it supports the mechanism, not the outcome the study measures.
+
+### Gabriele Wulf on attentional focus (kept as a caution, not a basis; revised Oct 2026)
+Wulf, Gabriele. "Attentional Focus and Motor Learning: A Review of 15 Years." *International Review of Sport and Exercise Psychology* 6, no. 1 (2013): 77–104. https://doi.org/10.1080/1750984X.2012.723728
+
+McKay, Brad, Abbey E. Corson, Jeswende Seedu, Celeste S. De Faveri, Hibaa Hasan, Kristen Arnold, Faith C. Adams, and Michael J. Carter. "Reporting Bias, Not External Focus: A Robust Bayesian Meta-Analysis and Systematic Review of the External Focus of Attention Literature." *Psychological Bulletin* 150, no. 11 (2024): 1347–1362. https://doi.org/10.1037/bul0000451 (open preprint: SportRxiv, https://doi.org/10.51224/srxiv.304)
+
+**The idea.** Wulf reviewed fifteen years of experiments in which people were told to focus either on their body ("keep your wrist firm") or on the effect of the movement ("watch the ball's arc") while performing, and concluded that an external focus "consistently" improved performance and learning. McKay and colleagues then reanalyzed the data behind seven meta-analyses of this literature (Chua et al. 2021 the most comprehensive) with methods that correct for publication bias. They found moderate to strong evidence of bias in every analysis; after correcting for it the external-focus advantage was negligible (performance g ≈ 0.01, retention g ≈ 0.15, transfer g ≈ 0.09) and the data leaned toward no effect. In their words, the results "contradict the existing consensus."
+
+**In the app.** Earlier versions of this file called Wulf the empirical neighbour of the *attention* kind. That was wrong on two counts. First, it is a different construct: Wulf's variable is where to point attention *while executing a movement* so as to perform it better; the *attention* kind asks the person to *notice* something about the activity (Murdoch's and Weil's sense of attention) so that a good becomes visible. Second, the effect itself is now in doubt. So Wulf is not a reason the attention invitations should work; the reasons are Murdoch and Weil (§2) and perceptual attunement (above). What survives is a caution: an invitation that points attention at the person's own body ("notice every hold where your fingers have to decide something") is an internal focus in Wulf's sense, and if the original finding has any truth left it could cost performance in the moment. That is acceptable for an exploratory session, but worth watching in the reflections, and it is one reason the study's prompts restrict strength-training invitations to attention and stance shapes that change nothing about load or technique.
+
+### Jean Côté on deliberate play
+Côté, Jean, Joseph Baker, and Bruce Abernethy. "Practice and Play in the Development of Sport Expertise." In *Handbook of Sport Psychology*, 3rd ed., edited by Gershon Tenenbaum and Robert C. Eklund, 184–202. Hoboken, NJ: Wiley, 2007. https://doi.org/10.1002/9781118270011.ch8
+
+Côté, Jean. "The Influence of the Family in the Development of Talent in Sport." *The Sport Psychologist* 13, no. 4 (1999): 395–417. https://doi.org/10.1123/tsp.13.4.395
+
+Côté, Jean, Ronnie Lidor, and Dieter Hackfort. "ISSP Position Stand: To Sample or to Specialize? Seven Postulates About Youth Sport Activities That Lead to Continued Participation and Elite Performance." *International Journal of Sport and Exercise Psychology* 7, no. 1 (2009): 7–17. https://doi.org/10.1080/1612197X.2009.9671889
+
+**The idea.** *Deliberate play* is informal activity (street hockey, backyard soccer) "regulated by flexible age-adapted rules" and designed to maximize inherent enjoyment, as against deliberate practice, which is designed to improve performance. In the Developmental Model of Sport Participation, early *sampling* (many activities, lots of deliberate play) is the foundation for both lifelong recreational participation and, later, elite performance; early specialization is a third, narrower path. The 1999 paper is the interview study the sampling/specializing/investment stages come from; the 2009 position stand is the readable summary.
+
+**In the app.** This is the closest empirical cousin of the whole premise: playful, varied engagement is not a detour from getting good, and the people who keep doing an activity for decades are mostly the ones who sampled widely. The invitation kinds *constraint* ("for one game, only pass") and *inversion* are deliberate play in Côté's sense: flexible rules, enjoyment first. If the project needs one empirical literature to cite for "the goal is fine, and there's more here," it's this one.
+
+### Self-determination theory
+Ryan, Richard M., and Edward L. Deci. "Self-Determination Theory and the Facilitation of Intrinsic Motivation, Social Development, and Well-Being." *American Psychologist* 55, no. 1 (2000): 68–78. https://doi.org/10.1037/0003-066X.55.1.68
+
+Ryan, Richard M., and Edward L. Deci. *Self-Determination Theory: Basic Psychological Needs in Motivation, Development, and Wellness*. New York: Guilford Press, 2017. https://doi.org/10.1521/978.14625/28806
+
+**The idea.** Three innate psychological needs, "competence, autonomy, and relatedness," which "when satisfied yield enhanced self-motivation and mental health and when thwarted lead to diminished motivation and well-being." Intrinsic motivation grows where people feel they are choosing, getting better at something, and connected to others; sport is one of the domains the 2000 paper names.
+
+**In the app.** Three design rules in v3 follow this. *Autonomy:* the person moves the focus themselves (the menu bar), chat queues changes for them to keep or deny rather than applying them, and the model only suggests a next focus when they haven't moved. *Competence:* the stated goal is never dismissed; the first card keeps it. *Relatedness:* community and teaching values belong on the polygon, and the chat's far-side question is often the route to them. SDT also gives a reason to be careful with the reflections: they should feel like the person's own account, not a report to a coach.
+
+### Nomic's embedding prefix (a technical note, verified)
+Nomic's model cards for `nomic-embed-text` v1 and v1.5 say "the text prompt must include a task instruction prefix," one of `search_document: `, `search_query: `, `clustering: ` or `classification: `. Ollama's `nomic-embed-text` does not add any prefix: its model file has no template, its examples embed plain text, and the embed endpoints in Ollama's source pass the input through as-is. So the code prepends `clustering: ` itself (`EMBED_PREFIX` in `value_search.py`). Sources: https://huggingface.co/nomic-ai/nomic-embed-text-v1.5 · https://docs.nomic.ai/reference/api/embed-text-v-1-embedding-text-post · https://ollama.com/library/nomic-embed-text
+
+## 5. Things worth reading next (not yet in the design)
 
 - **Rob Gray's podcast, *The Perception & Action Podcast*** (https://perceptionaction.com), for how practitioners design constraints for specific sports. Useful if the invitations for sports start to feel generic.
 - **Callard's later essays** (many in *The Point* and *The New Yorker*) on learning, teaching and being a beginner, which read as applied *Aspiration*.
@@ -119,4 +177,4 @@ See *Aspiration* above. The aspirant "brings that person into being" by modellin
 
 ## A note on confidence
 
-Publisher, year and page details above come from the publisher's or journal's page where it was reachable during the design conversation (Callard's OUP page, the JESP article page, the Big Think, MIT Technology Review and APA blog pieces). Page numbers for *After Virtue* are from the second edition and are quoted from secondary sources. The Moy, Renshaw & Pavey study is cited as a preprint because its journal details weren't confirmed. If a citation matters for a paper, check it against the original before quoting it.
+Publisher, year and page details above come from the publisher's or journal's page where it was reachable (Callard's OUP page, the JESP article page, the Big Think, MIT Technology Review and APA blog pieces). The v3 additions (Wulf; Côté 1999, 2007, 2009; Ryan & Deci 2000, 2017; the Nomic prefix) were checked against Crossref records, the publishers' pages or the model cards; the October 2026 additions (McKay et al. 2024; Gibson 1979; Fajen, Riley & Turvey 2009; Mann et al. 2007) were checked against Crossref records and, for McKay et al., the open SportRxiv preprint, since the APA journal page could not be opened; the one thing that couldn't be opened was the full text of the 2007 Côté chapter, so its summary uses Côté's own 2009 description of it. Page numbers for *After Virtue* are from the second edition and are quoted from secondary sources. The Moy, Renshaw & Pavey study is cited as a preprint because its journal details weren't confirmed. If a citation matters for a paper, check it against the original before quoting it.

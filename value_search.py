@@ -1,39 +1,45 @@
 """
-Dialectical activity value search, v2
+Dialectical activity value search, v3: moments
 Author: Claude, for Travis
 Date: 10/13/26
 
-What the participant sees: the opening question, then a polygon of values, a set of
-"invitation" cards (their focus, the two values next to it, the two further around),
-a short message, and a chat box they can keep talking in.
+A JOURNAL is one person's history with one activity. It holds a polygon of values and a
+sequence of MOMENTS. A moment opens with three cards (the focus and the two values beside
+it on the polygon), each carrying invitations in plain language. The person goes and does
+the activity, comes back, writes a reflection on each card, and closes the moment. Only
+then does the polygon change: one stateless call reads the reflections together, with any
+changes queued from chat, and opens the next moment. Chat is the main way of working with
+the app in between; it facilitates, and when something relevant to the polygon comes up it
+QUEUES a change for the person to keep or deny.
 
-What they don't see: the hidden model calls. Each one is a fresh, stateless request
-with no shared chat history (so each is effectively its own agent):
+Everything lives in one JSON file per journal (journals/<slug>/journal.json), rewritten
+after every change, so moments can unfold over weeks and across tab closes.
 
-  hidden 0  EXTRACT      answer                       -> activity, aspect
-  hidden 1  PROMPT 1     activity, aspect             -> example (one sentence, kept as a variable)
-  hidden 2  PROMPT 2     activity, aspect             -> values (10-12); re-asked once if any are catch-alls
-            ORDER        values                       -> polygon order from embeddings (local/mock) or the model
-  hidden 3  PROMPT 3     activity, aspect, example, values -> polygon order + current vertex + message
-  hidden 4  INVITATIONS  values + distance from focus -> one invitation per value (kind, invitation, find, near)
-  then      draw the polygon locally and save the run to runs/<timestamp>-<activity>/
+Hidden model calls (each a fresh, stateless request):
 
-After the result, every interaction is one more stateless call that reads the saved run:
+  EXTRACT       answer                          -> activity, aspect
+  PROMPT 1      activity, aspect                -> example (one sentence, kept as a variable)
+  PROMPT 2      activity, aspect                -> values (10-12) with level + inside; re-asked once
+                                                   if any are catch-alls or the level spread is off
+  ORDER         values                          -> polygon order from embeddings of `inside`
+                                                   (centered, concreteness removed, mixing enforced)
+  PROMPT 3      activity, aspect, example, vals -> model order + current vertex + message
+  INVITATIONS   the three cards (+ further)     -> plain-language invitations, find, near
+  CHAT          one turn                        -> reply + optional <polygon_update>, which is QUEUED
+  CLOSE         three reflections + kept queue  -> next focus (unless the person moved), stars,
+                                                   up to two slot changes, and what changed, in words
+  REORDER       after a slot change, when not ordering by embeddings
 
-  DEEPEN    pick a vertex  -> two more invitations for it + a focused message; the focus moves there
-  CHAT      one chat turn  -> a reply, plus an optional <polygon_update> (star / add / rename / move focus)
-  REORDER   after a swap, when the polygon is ordered by the model rather than by embeddings
-
-The prompt text in PROMPT_1_EXAMPLE, PROMPT_2_VALUES and PROMPT_3_POLYGON is Travis's wording,
-unchanged from v1. Everything the code needs from the model is asked for in the *_FORMAT blocks,
-and the new steps (INVITATIONS, DEEPEN, CHAT, REORDER) are new text. See CLAUDE.md for the
-design and READING.md for where the ideas behind the invitation layer come from.
+Travis's prompt text (PROMPT_1_EXAMPLE, PROMPT_2_VALUES, PROMPT_3_POLYGON) is unchanged from v1.
+Everything the code needs is asked for in the *_FORMAT blocks; the other prompts are new text.
+See CLAUDE.md for the design and READING.md for where the ideas come from.
 
 Run:
-  python value_search.py                        # Claude via the `claude` command (your own subscription; personal testing only)
-  python value_search.py --backend local        # local model via Ollama / LM Studio / any OpenAI-compatible server
-  python value_search.py --backend mock         # no model at all; canned replies, for testing the flow
-  python value_search.py --backend mock --chat  # ...then keep going in the terminal: pick vertices, rename, chat
+  python value_search.py                          # Claude via the `claude` command (your own subscription; personal testing only)
+  python value_search.py --backend local          # local model via Ollama / LM Studio / any OpenAI-compatible server
+  python value_search.py --backend mock           # no model at all; canned replies, for testing the flow
+  python value_search.py --backend mock --chat    # ...then keep going in the terminal: reflect, chat, close moments
+  python value_search.py --journal bouldering     # reopen a journal
 """
 from __future__ import annotations
 
@@ -63,6 +69,15 @@ OPENING_QUESTION = (
     "and what you want to get better at in that activity."
 )
 
+# How many reflections a moment needs before it can close.
+REFLECTIONS_RECOMMENDED = 3
+REFLECTIONS_MINIMUM = 2
+# How many value slots may change when a moment closes.
+MAX_SLOT_CHANGES = 2
+# Level spread for the values (level 1-2 concrete skill ... 4-5 open-ended), see PROMPT_2_FORMAT.
+SPREAD = {"low": (2, 3), "mid": (6, 8), "high": (1, 2)}
+TOTAL_VALUES = (10, 12)
+
 # =============================================================================
 # PROMPTS
 # =============================================================================
@@ -78,8 +93,8 @@ OPENING_QUESTION = (
 # are in square brackets so Python leaves them alone.
 #
 # The *_FORMAT blocks are appended after the prompt text. They tell the model how to
-# package its answer so the code can read it, and (in v2) they carry the behavioural
-# steering, so the prompt text itself stays Travis's wording apart from two typo fixes
+# package its answer so the code can read it, and they carry the behavioural steering,
+# so the prompt text itself stays Travis's wording apart from two typo fixes
 # (focues -> focuses, inconceved -> unconceived).
 
 EXTRACT_PROMPT = """A participant was asked: "{question}"
@@ -110,17 +125,22 @@ With the understanding that all activities have a myriad ways of providing value
 
 For the 10-12 values, I want one brief sentence describing that value and another sentence or two explaining how it relates to the activity."""
 
-# v2: the last paragraph bans catch-all values (spec §1a). The code backstop is is_vague() + one retry.
+# v2: the catch-all ban. v3: a concreteness level with a required spread, and the "inside" sentence
+# that the polygon is ordered by (spec v3 §2-3). The code checks both and re-asks once.
 PROMPT_2_FORMAT = """
 
 Output format (my code reads your reply, so follow it exactly): return only a JSON array of 10-12 objects and no other text. Include {aspect} itself (or the value closest to it) as one of the items.
-[{"name": "a 2-4 word label for the value", "description": "one brief sentence describing the value", "relation": "one or two sentences on how it relates to {activity}"}]
+[{"name": "a 2-4 word label for the value", "description": "one brief sentence describing the value", "relation": "one or two sentences on how it relates to {activity}", "level": 1-5, "inside": "one sentence"}]
+
+"level" is how concrete the value is: 1-2 is a concrete, consequential skill (the kind a coach would drill, such as {aspect}); 3 is a quality of doing {activity} that someone can still name from the outside; 4-5 is open-ended, only visible from inside the activity. I want a spread: 2-3 values at level 1-2 (including {aspect}), 6-8 at level 3, and 1-2 at level 4-5.
+
+"inside" is what the person attends to or feels while this value is in play: one sentence, written without naming the skill and without training words (practice, drill, technique, improve, reps). It should read the same whether the value is a skill or something open-ended, because I use it to see which values are alike in what they ask of the person. For example, a skill like accurate shooting in basketball might be "feeling where your body is and repeating a motion until it belongs to you"; passing might be "seeing where everyone is and giving the ball up so someone else can finish"; dribbling might be "keeping options open under pressure, choosing which way the play goes".
 
 Every value must be something a person could notice or do during a session of {activity}. Do not use catch-all values that apply to every activity, such as "joy", "fun", "enjoyment", "passion", "love of the game", "growth mindset", or "the journey". If a value is about enjoyment, name what is enjoyed."""
 
 PROMPT_2_RETRY_NOTE = """
 
-Your previous list included these catch-all values, which don't belong: {rejected}. Replace each of them with a value specific to {activity} that a person could notice or do during a session, keep the rest, and return the full list again."""
+Your previous list had these problems: {problems}. Fix them, keep everything else, and return the full list again."""
 
 
 PROMPT_3_POLYGON = """I have a friend who wants to get better at {aspect} in {activity}. I want to challenge the idea that the activity should be pursued within that desire to improve at one such aspect, or in other words, to challenge the consequentialist approach towards {activity}.
@@ -134,8 +154,6 @@ I want you to represent this list of values into a polygon visualization where t
 ATTACHED LIST OF VALUES ({n_values}):
 {values_list}"""
 
-# v2: the message is shorter and order-independent (spec §1b, revised). The "what to try" part now
-# comes from the INVITATIONS step below, so the message and the cards never disagree about neighbours.
 PROMPT_3_FORMAT = """
 
 Output format: my code draws the polygon image from your answer, so don't try to make an image. Reply in exactly two parts:
@@ -153,33 +171,41 @@ Don't describe the polygon or where they are on it, and don't list things to try
 
 
 # -----------------------------------------------------------------------------
-# v2: the invitation layer. New text; see READING.md for the sources.
+# The invitation layer. New text; see READING.md for the sources.
 # -----------------------------------------------------------------------------
-# The four kinds of invitation and where they come from:
+# The four KINDS are an internal tag. The page never shows them (spec v3 §6); the person reads
+# a plain sentence. Where each kind comes from, and how solid that is:
 #   inversion  - Nguyen, Games: Agency as Art (2020): in "striving play" you take on a goal for the sake
-#                of the struggle it gives you, not for the result.
-#   constraint - Newell (1986) and Davids, Button & Bennett (2008): the constraints-led approach to skill
-#                learning changes the task's conditions so the learner explores rather than being told what
-#                to do; Nguyen (2020) says games do the same, forcing "new postures of agency" with temporary rules.
+#                of the struggle it gives you, not for the result. Philosophical account, not tested.
+#   constraint - Newell (1986); Davids, Button & Bennett (2008): the constraints-led approach changes the
+#                task's conditions so the learner explores rather than being told what to do. This one has
+#                an empirical literature in motor learning (about skill, not about what people value).
 #   attention  - Murdoch, The Sovereignty of Good (1970), after Weil: "a just and loving gaze directed upon
-#                an individual reality"; her model for it is learning a language.
-#   stance     - Callard, Aspiration (2018): the aspirant becomes someone by modelling herself on that person.
+#                an individual reality". Empirical neighbour: perceptual attunement (Gibson 1979; Fajen,
+#                Riley & Turvey 2009; Mann et al. 2007): experts see more opportunities for action in the
+#                same situation. NOT Wulf (2013): that work is about where to point attention while executing
+#                a movement (a different construct), and its main effect mostly disappears after correcting
+#                for publication bias (McKay et al. 2024). Philosophical + adjacent evidence.
+#   stance     - Callard, Aspiration (2018): the aspirant becomes someone by modelling herself on that
+#                person. Philosophical account, not tested.
+# Assigning kinds by distance from the focus (inversion at 0, constraint/attention at 1-2, stance further)
+# is this project's own synthesis and a hypothesis; the journals are how to check it.
 # Why invitations instead of steps: a step has a completion condition and a payoff, which pulls the person
 # back into treating the activity as a means to an outcome (Nguyen 2024, "value capture"). An invitation
 # can only be deepened, which is the "self-unveiling" character Brewer (2009) gives dialectical activities.
 # Why "find" is tentative: MacIntyre, After Virtue (1981), ch. 14: goods internal to a practice can only be
-# recognized by those with experience of it, so a label handed to a newcomer is empty until they've been
-# there. Callard (2018): the newcomer can still act on "proleptic reasons", provisional versions of reasons
-# they expect to grasp later. "find" is written as such a reason, and the "your word for it" field in the
-# app lets the person replace the label with what they actually found.
+# recognized by those with experience of it. Callard (2018): the newcomer can still act on "proleptic
+# reasons", provisional versions of reasons they expect to grasp later. "find" is written as one.
 
 INVITATION_KINDS = ("inversion", "constraint", "attention", "stance")
 
-INVITATION_KINDS_TEXT = """KINDS OF INVITATION (each names a general form, never an outcome):
+INVITATION_KINDS_TEXT = """FOUR SHAPES AN INVITATION CAN TAKE (for you, not for them; never use these words in what you write):
 - inversion: keep the goal they already have, but for one session hold it differently: pursue it for what the pursuit makes them do, not for the result.
 - constraint: do the activity with one restriction added or one condition changed. The restriction is concrete; what they find under it is left open.
 - attention: while doing the activity, attend closely to one part of its material, its people, or their own experience, without trying to change anything.
 - stance: for a while, do the activity the way someone who already cares about this value would do it."""
+
+PLAIN_LANGUAGE_RULE = """Write each invitation as one plain sentence someone might say to a friend, in the second person, starting in a natural way ("Next time you play, ...", "For one game, ...", "Keep an eye on ...", "Try a session where ..."). Never use the words invitation, inversion, constraint, attention or stance, and never label the sentence with a category. No pep talk, no stock phrases about journeys or mindset, nothing that would read the same for any other activity."""
 
 PROMPT_INVITATIONS = """Someone is getting into {activity}. They want to get better at {aspect}, and that is a fine thing to want. I have a polygon of values that {activity} offers, with the value closest to {aspect} as their focus and the others arranged so that neighbours are the most similar values. "Hops" below is each value's distance around the polygon from their focus.
 
@@ -187,11 +213,11 @@ For each value, write one invitation: something they could begin at their very n
 
 {kinds}
 
-Which kind to use: hops 0, inversion. Hops 1 and 2, constraint or attention (a suggestion is given for each). Hops 3 and beyond, stance. Pick a different kind only if it clearly fits the value better.
+Which shape to use: hops 0, inversion. Hops 1 and 2, constraint or attention (a suggestion is given for each). Hops 3 and beyond, stance. Pick a different shape only if it clearly fits the value better.
 
-Also write, for each value, "find": one sentence on what people who have done {activity} for years tend to find in this value that newcomers can't see yet. Offer it as a provisional reason to try the invitation, not as a promise, and ground it in {activity} rather than in generalities. For values at hops 1 and 2, also write "near": one sentence on how this value sits beside their focus in {activity}, as a neighbour, not as a means to it. Leave "near" empty for the others.
+{plain}
 
-Write to the person, in the second person, in plain words. No pep talk, no stock phrases about journeys or mindset, nothing that would read the same for any other activity.
+Also write, for each value, "find": one sentence on what people who have done {activity} for years tend to find in this value that newcomers can't see yet, starting "People who've done this for years often say" or similar. Offer it as a provisional reason to try the invitation, not as a promise, and ground it in {activity}. For values at hops 1 and 2, also write "near": one sentence on how this value sits beside their focus in {activity}, as a neighbour, not as a means to it. Leave "near" empty for the others.
 
 VALUES ({n_values}):
 {values_list}"""
@@ -202,18 +228,19 @@ Output format (my code reads your reply): return only a JSON array with exactly 
 [{"value": "the value's name exactly as given", "kind": "inversion|constraint|attention|stance", "invitation": "one sentence", "find": "one sentence", "near": "one sentence, or an empty string"}]"""
 
 
-PROMPT_DEEPEN = """Someone getting into {activity} started out wanting to get better at {aspect}. They have now chosen to look closer at a neighbouring value on their polygon of values: {value}: {description} {relation}{user_word_note}
+PROMPT_DEEPEN = """Someone getting into {activity} started out wanting to get better at {aspect}. Their focus on their polygon of values is now: {value}: {description} {relation}{user_word_note}
 Its neighbours on the polygon are {left} and {right}.{existing_note}
 
 {kinds}
 
-Part 1. Write two new invitations for {value}, of two different kinds{kinds_note}. An invitation is something they could begin at their very next session of {activity}, with what they already have. It has no completion condition, names no outcome, benefit or payoff, and does not treat {value} as a way to get better at {aspect}.
+{plain}
 
-Part 2. Write a short message to them, in the second person, in Markdown, under 180 words, in this order:
+Part 1. Write two new invitations for {value}, of two different shapes{kinds_note}. An invitation is something they could begin at their very next session of {activity}, with what they already have. It has no completion condition, names no outcome, benefit or payoff, and does not treat {value} as a way to get better at {aspect}.
+
+Part 2. Write a short note to them, in the second person, in Markdown, under 180 words, in this order:
 - what people who have done {activity} for years tend to notice about {value} that newcomers don't (two or three sentences, specific to {activity});
 - what to pay attention to while they try the invitations;
-- one sentence on how {value} sits beside {left} and {right}.
-Plain words. No pep talk, no stock phrases about journeys or mindset."""
+- one sentence on how {value} sits beside {left} and {right}."""
 
 PROMPT_DEEPEN_FORMAT = """
 
@@ -222,41 +249,77 @@ Output format: reply in exactly two parts.
 [{"kind": "inversion|constraint|attention|stance", "invitation": "one sentence"}, {"kind": "...", "invitation": "one sentence"}]
 </invitations>
 <message>
-the Markdown message
+the Markdown note
 </message>"""
 
 
-PROMPT_CHAT = """You are continuing a short conversation with someone who is getting into {activity}. They started out wanting to get better at {aspect}. In their own words:
+PROMPT_CHAT = """You are the facilitator in an ongoing conversation with someone who is getting into {activity}. They started out wanting to get better at {aspect}. In their own words:
 \"\"\"{answer}\"\"\"
 
-They have a polygon of values that {activity} offers. Neighbours on it are the most similar values. Their focus right now is {current}.
+They have a polygon of values that {activity} offers; neighbours on it are the most similar values. Their focus right now is {current}. They work in moments: a moment opens with three values to try (the focus and its two neighbours), they go and do the activity, come back, write a reflection on each, and close the moment; only then does the polygon change.
 VALUES, in polygon order:
 {values_list}
 Explored so far: {explored}. Marked as resonating: {starred}. On the far side of the polygon from their focus: {far}.
+{moments_summary}
+Changes already queued for the end of this moment: {queued}. Changes they denied this moment (don't propose again): {denied}.
 
 CONVERSATION SO FAR:
 {transcript}
 
 Write the next reply. Rules:
-- Two to five sentences, plain and direct. Don't narrate their feelings back to them and don't thank them for sharing. Offer an experience or practice in {activity} that fits what they said.
+- You facilitate; you don't coach and you don't counsel. Stay inside {activity}: offer an experience or practice in it that fits what they said, or ask one question that sends them back to the activity with something to notice.
+- Two to five sentences, plain and direct. Don't narrate their feelings back to them and don't thank them for sharing.
 - Wanting to improve at {aspect} is legitimate; never say otherwise. But if they make enjoyment conditional on improving ("I'll have fun once I'm good"), question that gently with one concrete counterexample from {activity}, not a lecture.
-- If they describe something they value in {activity} that isn't on the polygon, name it as a value and propose adding it.
+- If they describe something they value in {activity} that isn't on the polygon, name it as a value and say you'll queue it for the end of the moment. If they say a value resonates, or give a better word for one, or say where they want to focus, do the same. Say "queued", not "added" or "changed": nothing changes until they close the moment, and they can keep or deny each queued change.
 - {far_side}
 - No stock phrases about journeys, mindset, or trusting the process."""
 
 PROMPT_CHAT_FORMAT = """
 
-Output format: write the reply as plain text. Then, only if one of these happened — they said a value resonates with them, they named a value of {activity} that isn't on the polygon, they gave their own word for a value, or they said where they want to focus now — end with this block (my code reads it; leave it out otherwise):
+Output format: write the reply as plain text. Then, only if one of these happened — they said a value resonates with them, they named a value of {activity} that isn't on the polygon, they gave their own word for a value, or they said where they want to focus now — end with this block (my code reads it and queues each item; leave the block out otherwise):
 <polygon_update>
-{"star": ["names of values they said resonate"],
- "add": [{"name": "a 2-4 word label", "description": "one brief sentence", "relation": "one or two sentences on how it relates to {activity}", "replaces": "the name of the existing value least like the rest, not their focus and not starred"}],
- "rename": {"existing value name": "their own word for it"},
- "current_vertex": "a value name, only if they said they want to focus there now"}
+{"star": [{"value": "a value name", "reason": "one short clause quoting or paraphrasing what they said"}],
+ "add": [{"name": "a 2-4 word label", "description": "one brief sentence", "relation": "one or two sentences on how it relates to {activity}", "level": 1-5, "inside": "one sentence on what the person attends to while it's in play", "replaces": "the name of the existing value least like the rest, not their focus and not starred", "reason": "one short clause"}],
+ "rename": [{"value": "existing value name", "word": "their own word for it", "reason": "one short clause"}],
+ "focus": {"value": "a value name", "reason": "one short clause"}}
 </polygon_update>
 Use value names exactly as given above, and leave out any key you don't need."""
 
 
-PROMPT_REORDER = """Here are {n_values} values of {activity}. Arrange them around a polygon so that each value sits next to the two values most similar to it (the last is next to the first).
+PROMPT_CLOSE = """Someone getting into {activity} (they started out wanting to get better at {aspect}) is closing a moment. A moment is a stretch of real time in which they tried three values on their polygon of values and came back to reflect. Here is what they tried and what they wrote.
+
+FOCUS: {focus}
+  Invitations they had: {focus_invitations}
+  Their reflection: \"\"\"{focus_reflection}\"\"\"
+NEXT TO IT: {left}
+  Invitations they had: {left_invitations}
+  Their reflection: \"\"\"{left_reflection}\"\"\"
+NEXT TO IT: {right}
+  Invitations they had: {right_invitations}
+  Their reflection: \"\"\"{right_reflection}\"\"\"
+
+THE WHOLE POLYGON, in order (neighbours are alike):
+{values_list}
+Marked as resonating so far: {starred}. Explored so far: {explored}.
+{focus_rule}
+Changes they kept from chat, which will be applied now whatever you say: {kept}.
+
+Decide, from the reflections:
+1. "next_focus": {next_focus_instruction}
+2. "star": values (on the polygon) that their reflections show resonated: something they noticed, liked, or wanted more of. Only from what they wrote; an empty list is fine.
+3. "add": at most {slots_left} new value(s) of {activity} that their reflections point at and the polygon lacks, each replacing the existing value least like the rest (never the focus, never a starred value). Prefer no change: the polygon should stay the same unless a reflection clearly calls for something new. Each new value needs name, description, relation, level (1-5), inside (see below).
+4. "changed": two to four sentences to them, in the second person, saying what changes and why, quoting their own words where that's the reason. If nothing changes but the focus, say that.
+5. "note": two to four sentences to them, in the second person, about what their reflections show, grounded in {activity}. No praise, no therapy, no stock phrases.
+
+"inside" for a new value: one sentence on what the person attends to or feels while the value is in play, without naming a skill or using training words."""
+
+PROMPT_CLOSE_FORMAT = """
+
+Output format: return only JSON, no other text.
+{"next_focus": "a value name, or null", "star": ["value names"], "add": [{"name": "...", "description": "...", "relation": "...", "level": 3, "inside": "...", "replaces": "existing value name"}], "changed": "...", "note": "..."}"""
+
+
+PROMPT_REORDER = """Here are {n_values} values of {activity}. Arrange them around a polygon so that each value sits next to the two values most similar to it in what they ask of the person (the "inside" sentence), not in how concrete they are; the last is next to the first. Don't put two concrete skills (level 1-2) next to each other, and don't put the open-ended values (level 4-5) next to each other.
 
 VALUES:
 {values_list}"""
@@ -338,25 +401,17 @@ class LocalBackend:
 
 class MockBackend:
     """Canned replies so you can test the flow and the drawing without a model.
-    Replies keyed by step name; a list is cycled through on repeated calls (used for chat).
-    The "invite" and "reorder" replies are built from the prompt so they work for any value set,
-    and embed() is a bag-of-words so the ordering code runs too."""
+    Replies keyed by step name; a callable builds its reply from the prompt, so the mock keeps
+    working after the value set changes. embed() is a bag of words so the ordering code runs."""
 
     def __init__(self, *_, **__):
         self.model = "mock"
         self.calls: dict[str, int] = {}
 
     def complete(self, prompt: str, step: str = "", max_tokens: int = 0) -> str:
-        n = self.calls.get(step, 0)
-        self.calls[step] = n + 1
-        if step == "invite":
-            return _mock_invitations(prompt)
-        if step == "reorder":
-            return _mock_reorder(prompt)
+        self.calls[step] = self.calls.get(step, 0) + 1
         reply = MOCK_REPLIES[step]
-        if callable(reply):
-            return reply(prompt)
-        return reply[n % len(reply)] if isinstance(reply, list) else reply
+        return reply(prompt) if callable(reply) else reply
 
     def embed(self, texts: list[str]) -> list[list[float]] | None:
         return bow_embed(texts)
@@ -399,8 +454,38 @@ def parse_json(text: str):
     starts = [i for i in (text.find("["), text.find("{")) if i != -1]
     if not starts:
         raise ValueError("no JSON found")
-    obj, _ = json.JSONDecoder().raw_decode(text[min(starts):])
-    return obj
+    text = text[min(starts):]
+    decode = json.JSONDecoder().raw_decode
+    try:
+        return decode(text)[0]
+    except json.JSONDecodeError:
+        pass
+    text = repair_json(text)
+    try:
+        return decode(text)[0]
+    except json.JSONDecodeError:
+        if not text.startswith("["):
+            raise
+    # A list with one broken (or cut-off) object: keep the objects that do parse.
+    items, i = [], text.find("{")
+    while i != -1:
+        try:
+            obj, end = decode(text, i)
+            items.append(obj)
+            i = text.find("{", end)
+        except json.JSONDecodeError:
+            i = text.find("{", i + 1)
+    if not items:
+        raise ValueError("no JSON found")
+    print(f"  [warn] reply wasn't valid JSON; kept the {len(items)} items that parsed", file=sys.stderr)
+    return items
+
+
+def repair_json(text: str) -> str:
+    """Fix the slips small local models make: a doubled quote around a key, a trailing comma."""
+    text = re.sub(r'([{,]\s*)"{2,}(?=\w)', r'\1"', text)
+    text = re.sub(r'(?<=\w)"{2,}(\s*:)', r'"\1', text)
+    return re.sub(r",(\s*[}\]])", r"\1", text)
 
 
 def ask_json(backend, prompt: str, step: str, max_tokens: int = 4000, retries: int = 1):
@@ -444,6 +529,15 @@ def match_name(s, names: list[str]) -> str | None:
     return lookup[close[0]] if close else None
 
 
+def same_name(a: str, b: str) -> bool:
+    """Exact match, ignoring case and spacing: for duplicate checks, where fuzziness would drop real values."""
+    return re.sub(r"\s+", " ", str(a or "").strip().lower()) == re.sub(r"\s+", " ", str(b or "").strip().lower())
+
+
+def has_name(name: str, names: list[str]) -> bool:
+    return any(same_name(name, n) for n in names)
+
+
 def repair_order(order, names: list[str]) -> list[str]:
     """Keep the model's ordering but guarantee every value appears exactly once."""
     out: list[str] = []
@@ -463,12 +557,18 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-# ---- values and the polygon -------------------------------------------------------
-# Catch-all values (spec §1a). A name is vague when every content word in it is one of these.
+def short(s: str, n: int = 90) -> str:
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+# ---- values ---------------------------------------------------------------------------
+# Catch-all values. A name is vague when every content word in it is one of these.
 VAGUE_WORDS = {"joy", "fun", "enjoyment", "enjoying", "passion", "happiness", "pleasure", "love", "game",
                "journey", "growth", "mindset", "play", "playfulness", "spirit", "pure", "process", "experience",
                "wellbeing", "positivity"}
 STOP_WORDS = {"and", "the", "of", "a", "an", "in", "for", "to", "with", "it", "its", "just", "being", "your", "own"}
+TRAINING_WORDS = {"practice", "practise", "drill", "drills", "technique", "improve", "improving", "reps", "training"}
 
 
 def is_vague(name: str) -> bool:
@@ -479,6 +579,36 @@ def is_vague(name: str) -> bool:
 def display_name(v: dict) -> str:
     """The person's own word for a value, once they've given one; otherwise the model's label."""
     return (v.get("user_name") or v["name"]).strip()
+
+
+def level_of(v: dict) -> int:
+    try:
+        return max(1, min(5, int(round(float(v.get("level", 3))))))
+    except (TypeError, ValueError):
+        return 3
+
+
+def band(level: int) -> str:
+    return "low" if level <= 2 else "high" if level >= 4 else "mid"
+
+
+def spread_problems(values: list[dict], aspect: str | None = None) -> list[str]:
+    """Why the level spread is off, in words the retry note can use. Empty when it fits."""
+    counts = {"low": 0, "mid": 0, "high": 0}
+    for v in values:
+        counts[band(level_of(v))] += 1
+    problems = []
+    for b, label in (("low", "level 1-2"), ("mid", "level 3"), ("high", "level 4-5")):
+        lo, hi = SPREAD[b]
+        if not lo <= counts[b] <= hi:
+            problems.append(f"{counts[b]} values at {label} (I want {lo}-{hi})")
+    if not TOTAL_VALUES[0] <= len(values) <= TOTAL_VALUES[1]:
+        problems.append(f"{len(values)} values in total (I want {TOTAL_VALUES[0]}-{TOTAL_VALUES[1]})")
+    if aspect:
+        n = match_name(aspect, [v["name"] for v in values])
+        if n and band(level_of(next(v for v in values if v["name"] == n))) != "low":
+            problems.append(f'"{n}" must be level 1-2, since it is the concrete thing they want to get better at')
+    return problems
 
 
 def hops_from(order: list[str], current: str) -> dict[str, int]:
@@ -496,7 +626,7 @@ def neighbours(order: list[str], current: str) -> tuple[str, str]:
 
 
 def suggested_kind(order: list[str], current: str, name: str) -> str:
-    """Which kind of invitation to suggest, by distance from the focus (see INVITATION_KINDS_TEXT).
+    """Which shape of invitation to suggest, by distance from the focus (see INVITATION_KINDS_TEXT).
     hops 0: inversion; hops 1-2: constraint on the clockwise side, attention on the other; further: stance."""
     n = len(order)
     i0, k = order.index(current), order.index(name)
@@ -513,7 +643,27 @@ def norm_kind(k) -> str:
     return match_name(k, list(INVITATION_KINDS)) or str(k or "").strip().lower() or "constraint"
 
 
-# ---- ordering by embeddings (spec §2) ----------------------------------------------
+KIND_WORDS = re.compile(r"\b(invitation|inversion|constraint|attention|stance)\b", re.I)
+
+
+def plain(text: str) -> str:
+    """Strip any category label the model put in front of an invitation ("constraint: ...")."""
+    s = re.sub(r"^\s*(?:\*\*)?(?:invitation|inversion|constraint|attention|stance)(?:\*\*)?\s*[:\-–—]\s*", "",
+               (text or "").strip(), flags=re.I)
+    return s[:1].upper() + s[1:] if s else s
+
+
+# ---- ordering by embeddings (spec v3 §3) ----------------------------------------------
+EMBED_PREFIX = "clustering: "  # nomic-embed-text needs a task prefix and Ollama doesn't add one
+MIX_PENALTY = 0.5              # similarity units; large, so two concrete (or two open) values aren't neighbours
+
+
+def embed_text(activity: str, v: dict) -> str:
+    """What gets embedded: what the value is like from the inside, not what it is."""
+    inside = (v.get("inside") or "").strip() or f"{v.get('description', '')} {v.get('relation', '')}".strip()
+    return f"{EMBED_PREFIX}In {activity}: {inside}"
+
+
 def bow_embed(texts: list[str]) -> list[list[float]]:
     """Bag-of-words vectors. Crude, but deterministic and dependency-free; used by the mock backend."""
     import numpy as np
@@ -529,12 +679,39 @@ def bow_embed(texts: list[str]) -> list[list[float]]:
     return X.tolist()
 
 
-def cosine_matrix(vectors):
+def similarity_matrix(vectors, levels: list[int] | None = None):
+    """Cosine similarity after (1) centering, so the shared activity component drops out, and
+    (2) projecting out the concreteness direction (mean of level 1-2 vectors minus mean of 4-5),
+    so adjacency follows what values are like rather than how concrete they are."""
     import numpy as np
 
     X = np.asarray(vectors, dtype=float)
+    X = X - X.mean(axis=0, keepdims=True)
+    if levels:
+        lv = np.asarray(levels)
+        low, high = X[lv <= 2], X[lv >= 4]
+        if len(low) and len(high):
+            d = low.mean(axis=0) - high.mean(axis=0)
+            norm = np.linalg.norm(d)
+            if norm > 1e-9:
+                d = d / norm
+                X = X - np.outer(X @ d, d)
     X = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-12)
     return X @ X.T
+
+
+def mixing_penalties(levels: list[int] | None, n: int, penalty: float = MIX_PENALTY):
+    """P[i, j] = penalty when i and j are both concrete (level 1-2) or both open (level 4-5)."""
+    import numpy as np
+
+    P = np.zeros((n, n))
+    if not levels:
+        return P
+    for i in range(n):
+        for j in range(n):
+            if i != j and band(levels[i]) == band(levels[j]) and band(levels[i]) != "mid":
+                P[i, j] = penalty
+    return P
 
 
 def cycle_score(cycle: list[int], S) -> float:
@@ -578,15 +755,17 @@ def best_cycle(S) -> tuple[list[int], float]:
     return best, best_s
 
 
-def order_by_embeddings(values: list[dict], backend):
-    """(order, score, S) from the backend's embeddings, or None if it can't embed."""
+def order_by_embeddings(values: list[dict], backend, activity: str = ""):
+    """(order, score, S) from the backend's embeddings, or None if it can't embed.
+    S is the penalized similarity (centered, concreteness removed, mixing enforced)."""
     embed = getattr(backend, "embed", None)
     if not embed:
         return None
-    vecs = embed([f"{v['name']}: {v.get('description', '')} {v.get('relation', '')}".strip() for v in values])
+    vecs = embed([embed_text(activity, v) for v in values])
     if not vecs or len(vecs) != len(values):
         return None
-    S = cosine_matrix(vecs)
+    levels = [level_of(v) for v in values]
+    S = similarity_matrix(vecs, levels) - mixing_penalties(levels, len(values))
     cyc, score = best_cycle(S)
     return [values[i]["name"] for i in cyc], score, S
 
@@ -596,8 +775,16 @@ def score_order(order: list[str], names: list[str], S) -> float:
     return cycle_score([idx[n] for n in order], S)
 
 
+def adjacent_same_band(order: list[str], values: list[dict]) -> list[tuple[str, str]]:
+    """Neighbouring pairs that are both concrete or both open: what the mixing rule forbids."""
+    lv = {v["name"]: band(level_of(v)) for v in values}
+    n = len(order)
+    return [(order[i], order[(i + 1) % n]) for i in range(n)
+            if lv[order[i]] == lv[order[(i + 1) % n]] and lv[order[i]] != "mid"]
+
+
 # =============================================================================
-# THE PIPELINE: the first search
+# THE PIPELINE: opening a journal
 # =============================================================================
 def extract(backend, answer: str) -> tuple[str | None, str | None]:
     data, _ = ask_json(backend, fill(EXTRACT_PROMPT, question=OPENING_QUESTION, answer=answer), "extract", 500)
@@ -610,46 +797,63 @@ def run_prompt_1(backend, activity: str, aspect: str) -> tuple[str, str]:
     return tidy_example(raw), prompt
 
 
+def _clean_value(v) -> dict | None:
+    if not isinstance(v, dict) or not str(v.get("name") or "").strip():
+        return None
+    out = {"name": str(v["name"]).strip(), "description": str(v.get("description") or "").strip(),
+           "relation": str(v.get("relation") or "").strip(), "level": level_of(v),
+           "inside": str(v.get("inside") or "").strip()}
+    return out
+
+
 def _clean_values(data) -> list[dict]:
     values, seen = [], set()
     for v in data if isinstance(data, list) else []:
-        if isinstance(v, dict) and v.get("name") and v["name"].lower() not in seen:
-            seen.add(v["name"].lower())
-            values.append({"name": v["name"].strip(), "description": (v.get("description") or "").strip(),
-                           "relation": (v.get("relation") or "").strip()})
+        c = _clean_value(v)
+        if c and c["name"].lower() not in seen:
+            seen.add(c["name"].lower())
+            values.append(c)
     return values
 
 
 def run_prompt_2(backend, activity: str, aspect: str) -> tuple[list[dict], str]:
-    """Prompt 2, with the v2 backstop: if any value is a catch-all, ask once more naming the rejects."""
+    """Prompt 2, with two backstops: catch-all values and the level spread. One retry naming the problems."""
     prompt = fill(PROMPT_2_VALUES + PROMPT_2_FORMAT, activity=activity, aspect=aspect)
-    data, _ = ask_json(backend, prompt, "values", 4000)
+    data, _ = ask_json(backend, prompt, "values", 5000)
     values = _clean_values(data)
-    vague = [v["name"] for v in values if is_vague(v["name"])]
-    if vague:
-        print(f"  [warn] prompt 2 returned catch-all values {vague}; asking again", file=sys.stderr)
-        retry = prompt + fill(PROMPT_2_RETRY_NOTE, rejected=", ".join(vague), activity=activity)
-        data, _ = ask_json(backend, retry, "values", 4000)
-        values = _clean_values(data)
-        still = [v["name"] for v in values if is_vague(v["name"])]
-        if still and len(values) - len(still) >= 8:
-            values = [v for v in values if not is_vague(v["name"])]
-        elif still:
-            print(f"  [warn] keeping catch-all values {still}: too few others", file=sys.stderr)
+
+    def problems_of(vals):
+        vague = [v["name"] for v in vals if is_vague(v["name"])]
+        out = [f'catch-all values that don\'t belong: {", ".join(vague)}'] if vague else []
+        return out + spread_problems(vals, aspect)
+
+    problems = problems_of(values)
+    if problems:
+        print(f"  [warn] prompt 2: {'; '.join(problems)}; asking again", file=sys.stderr)
+        retry = prompt + fill(PROMPT_2_RETRY_NOTE, problems="; ".join(problems))
+        data, _ = ask_json(backend, retry, "values", 5000)
+        values2 = _clean_values(data)
+        if len(values2) >= 3 and len(problems_of(values2)) <= len(problems):
+            values = values2
+        still = problems_of(values)
+        if still:
+            vague = [v["name"] for v in values if is_vague(v["name"])]
+            if vague and len(values) - len(vague) >= 8:
+                values = [v for v in values if not is_vague(v["name"])]
+            print(f"  [warn] prompt 2, keeping the list anyway: {'; '.join(problems_of(values))}", file=sys.stderr)
     if len(values) < 3:
         raise RuntimeError("prompt 2 returned too few values to make a polygon")
-    if not 10 <= len(values) <= 12:
-        print(f"  [warn] prompt 2 returned {len(values)} values (asked for 10-12)", file=sys.stderr)
     return values, prompt
 
 
-def values_list_text(values: list[dict], with_user_words: bool = False) -> str:
+def values_list_text(values: list[dict], with_user_words: bool = False, with_levels: bool = False) -> str:
     lines = []
     for i, v in enumerate(values, 1):
         name = v["name"]
         if with_user_words and v.get("user_name"):
             name += f' (their own word for it: "{v["user_name"]}")'
-        lines.append(f"{i}. {name}: {v.get('description', '')} {v.get('relation', '')}".strip())
+        extra = f" [level {level_of(v)}; inside: {v['inside']}]" if with_levels and v.get("inside") else ""
+        lines.append(f"{i}. {name}: {v.get('description', '')} {v.get('relation', '')}{extra}".strip())
     return "\n".join(lines)
 
 
@@ -675,20 +879,21 @@ def run_prompt_3(backend, activity, aspect, example, values) -> tuple[dict, str,
     return {"order": order, "current_vertex": current, "message": message}, prompt, raw
 
 
-def run_invitations(backend, run: dict, only: list[str] | None = None) -> str:
-    """Hidden 4: one invitation per value (or per value in `only`), written into each value dict as
+def run_invitations(backend, j: dict, only: list[str] | None = None) -> str:
+    """One invitation per value (or per value in `only`), written into each value dict as
     v["invitations"] = [{kind, invitation}], v["find"], v["near"]. Returns the filled prompt."""
-    order, current = run["order"], run["current_vertex"]
+    order, current = j["order"], j["current_vertex"]
     hops = hops_from(order, current)
-    targets = [v for v in run["values"] if only is None or v["name"] in only]
+    targets = [v for v in j["values"] if only is None or v["name"] in only]
     targets.sort(key=lambda v: hops[v["name"]])
     lines = []
     for i, v in enumerate(targets, 1):
         kind = suggested_kind(order, current, v["name"])
-        lines.append(f"{i}. {v['name']} (hops {hops[v['name']]}, suggested kind: {kind}): "
+        lines.append(f"{i}. {v['name']} (hops {hops[v['name']]}, suggested shape: {kind}): "
                      f"{v.get('description', '')} {v.get('relation', '')}".strip())
-    prompt = fill(PROMPT_INVITATIONS + PROMPT_INVITATIONS_FORMAT, activity=run["activity"], aspect=run["aspect"],
-                  kinds=INVITATION_KINDS_TEXT, n_values=len(targets), values_list="\n".join(lines))
+    prompt = fill(PROMPT_INVITATIONS + PROMPT_INVITATIONS_FORMAT, activity=j["activity"], aspect=j["aspect"],
+                  kinds=INVITATION_KINDS_TEXT, plain=PLAIN_LANGUAGE_RULE, n_values=len(targets),
+                  values_list="\n".join(lines))
     data, _ = ask_json(backend, prompt, "invite", 6000)
     names = [v["name"] for v in targets]
     by_name = {v["name"]: v for v in targets}
@@ -702,7 +907,7 @@ def run_invitations(backend, run: dict, only: list[str] | None = None) -> str:
         filled.add(n)
         v = by_name[n]
         v.setdefault("invitations", []).append({"kind": norm_kind(item.get("kind")),
-                                                "invitation": str(item["invitation"]).strip()})
+                                                "invitation": plain(str(item["invitation"]))})
         if item.get("find"):
             v["find"] = str(item["find"]).strip()
         if item.get("near") and hops[n] in (1, 2):
@@ -713,253 +918,329 @@ def run_invitations(backend, run: dict, only: list[str] | None = None) -> str:
     return prompt
 
 
-def new_run(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="runs") -> dict:
-    """The run dict is the whole state of a session: it's what session.json holds, what the
-    website keeps in st.session_state, and what every later step reads and updates."""
-    run_dir = Path(out) / f"{datetime.now():%Y%m%d-%H%M%S}-{slugify(activity)}"
+def new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="journals") -> dict:
+    """The journal dict is the whole state of one person's history with one activity: it's what
+    journal.json holds, what the website keeps in st.session_state, and what every step reads
+    and updates in place before save_journal() rewrites it."""
+    slug = slugify(activity)
+    root = Path(out)
+    d = root / slug
+    k = 2
+    while d.exists():  # a second journal for the same activity gets its own folder
+        d = root / f"{slug}-{k}"
+        k += 1
     return {
-        "version": 2, "created": now(), "run_dir": str(run_dir),
+        "version": 3, "created": now(), "updated": now(), "dir": str(d), "slug": d.name,
         "backend": backend_name, "final_model": final_llm.model, "hidden_model": hidden_llm.model,
         "answer": answer, "activity": activity, "aspect": aspect, "example": "",
         "values": [], "order": [], "order_mode": "", "order_model": [], "order_embed": None, "similarity": {},
         "current_vertex": "", "explored": [], "starred": [],
-        "message": "", "focused": [], "chat": [], "turns": [],
+        "message": "",                 # prompt 3's message: the goal done well, why there's more
+        "moments": [],                 # closed and open moments, oldest first; the last one is open
+        "chat": [],                    # the whole transcript, across moments
+        "denied": [],                  # queued changes the person denied (so they aren't re-proposed)
         "prompts": {}, "raw": {},
     }
 
 
-def run_search(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="runs",
-               order_mode="auto") -> dict:
-    """Hidden steps 1-4, then draw the polygon and save the run folder.
-    Shared by the terminal version (main below) and the website (app.py). Returns the run dict.
+def open_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="journals",
+                 order_mode="auto") -> dict:
+    """The first search: hidden steps, the polygon, invitations, and the first open moment.
+    Shared by the terminal version and the website. Returns the journal dict.
     order_mode: "embed" (fall back to the model if the backend can't embed), "model", or "auto" (= embed)."""
-    run = new_run(backend_name, final_llm, hidden_llm, answer, activity, aspect, out)
+    j = new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out)
 
-    # ---- hidden 1: prompt 1 -> example (kept as a variable for prompt 3) ----------
-    run["example"], p1 = run_prompt_1(hidden_llm, activity, aspect)
+    j["example"], p1 = run_prompt_1(hidden_llm, activity, aspect)
+    j["values"], p2 = run_prompt_2(hidden_llm, activity, aspect)
+    names = [v["name"] for v in j["values"]]
 
-    # ---- hidden 2: prompt 2 -> 10-12 values -----------------------------------------
-    run["values"], p2 = run_prompt_2(hidden_llm, activity, aspect)
-    names = [v["name"] for v in run["values"]]
+    emb = order_by_embeddings(j["values"], hidden_llm, activity) if order_mode != "model" else None
 
-    # ---- order by embeddings, if asked for and available ----------------------------
-    emb = order_by_embeddings(run["values"], hidden_llm) if order_mode != "model" else None
-
-    # ---- hidden 3: prompt 3 -> polygon order + current vertex + message -----------
-    result, p3, raw3 = run_prompt_3(final_llm, activity, aspect, run["example"], run["values"])
-    run["order_model"], run["current_vertex"], run["message"] = result["order"], result["current_vertex"], result["message"]
+    result, p3, raw3 = run_prompt_3(final_llm, activity, aspect, j["example"], j["values"])
+    j["order_model"], j["current_vertex"], j["message"] = result["order"], result["current_vertex"], result["message"]
     if emb:
         order_embed, score_embed, S = emb
-        run["order_embed"] = order_embed
-        run["similarity"] = {"embed_order": round(score_embed, 4), "model_order": round(score_order(result["order"], names, S), 4)}
-        run["order"], run["order_mode"] = order_embed, "embed"
+        j["order_embed"] = order_embed
+        j["similarity"] = {"embed_order": round(score_embed, 4), "model_order": round(score_order(result["order"], names, S), 4)}
+        j["order"], j["order_mode"] = order_embed, "embed"
     else:
-        run["order"], run["order_mode"] = result["order"], "model"
+        j["order"], j["order_mode"] = result["order"], "model"
+    if adjacent_same_band(j["order"], j["values"]):
+        print(f"  [warn] order has same-band neighbours: {adjacent_same_band(j['order'], j['values'])}", file=sys.stderr)
 
-    # ---- hidden 4: invitations for every value ------------------------------------
-    p4 = run_invitations(final_llm, run)
+    p4 = run_invitations(final_llm, j)
+    j["prompts"] = {"prompt_1": p1, "prompt_2": p2, "prompt_3": p3, "invitations": p4}
+    j["raw"] = {"prompt_3": raw3}
 
-    run["prompts"] = {"prompt_1": p1, "prompt_2": p2, "prompt_3": p3, "invitations": p4}
-    run["raw"] = {"prompt_3": raw3}
-    log_turn(run, "search", activity=activity, aspect=aspect, order_mode=run["order_mode"])
-    save_run(run)
-    return run
+    start_moment(j, changed="This is where you start: the value closest to what you asked about, with the two values beside it.")
+    save_journal(j)
+    return j
 
 
 # =============================================================================
-# AFTER THE RESULT: deepen, chat, rename
+# MOMENTS
 # =============================================================================
-def log_turn(run: dict, kind: str, **fields) -> None:
-    run.setdefault("turns", []).append({"time": now(), "type": kind, **fields})
+def current_moment(j: dict) -> dict | None:
+    """The open moment (always the last one, if it's open)."""
+    if j["moments"] and j["moments"][-1].get("closed") is None:
+        return j["moments"][-1]
+    return None
 
 
-def rename_value(run: dict, name: str, word: str) -> None:
-    """'Your word for it': the person replaces the model's label with what they found there."""
-    names = [v["name"] for v in run["values"]]
-    n = match_name(name, names)
+def moment_cards(j: dict) -> list[str]:
+    """The three values a moment is about: the focus, then its two neighbours (left of the picture first)."""
+    left, right = neighbours(j["order"], j["current_vertex"])
+    return [j["current_vertex"], left, right]
+
+
+def start_moment(j: dict, changed: str = "", note: str = "") -> dict:
+    """Open a new moment on the current focus. Snapshots the polygon as it is now."""
+    cards = moment_cards(j)
+    m = {
+        "number": len(j["moments"]) + 1, "opened": now(), "closed": None,
+        "cards": cards, "order": list(j["order"]), "current_vertex": j["current_vertex"],
+        "moved_by_user": False,          # did the person move the focus themselves during this moment?
+        "reflections": {},               # value name -> text
+        "queued": [],                    # changes proposed in chat, each {id, type, ..., reason, status}
+        "applied": [],                   # what happened at close, as data
+        "changed": changed,              # what happened at close (or at open, for the first), in words
+        "note": note,                    # the model's note on the reflections, at close
+    }
+    for n in cards:
+        if n not in j["explored"]:
+            j["explored"].append(n)
+    j["moments"].append(m)
+    return m
+
+
+def set_reflection(j: dict, name: str, text: str) -> None:
+    m = current_moment(j)
+    if not m:
+        raise ValueError("no open moment")
+    n = match_name(name, m["cards"])
     if not n:
-        raise ValueError(f"no value called {name!r}")
-    v = next(v for v in run["values"] if v["name"] == n)
-    word = (word or "").strip()
-    old = v.get("user_name", "")
-    if word:
-        v["user_name"] = word
+        raise ValueError(f"{name!r} is not one of this moment's cards")
+    text = (text or "").strip()
+    if text:
+        m["reflections"][n] = text
     else:
-        v.pop("user_name", None)
-    log_turn(run, "rename", value=n, word=word, previous=old)
-    save_run(run)
+        m["reflections"].pop(n, None)
+    save_journal(j)
 
 
-def deepen(run: dict, backend, name: str) -> str:
-    """The person picks a vertex: focus moves there (the order stays, so the polygon rotates rather
-    than reshuffling), the vertex counts as explored, and one stateless call writes two more invitations
-    for it plus a short focused message."""
-    names = [v["name"] for v in run["values"]]
+def reflections_done(j: dict) -> int:
+    m = current_moment(j)
+    return len([t for t in m["reflections"].values() if t.strip()]) if m else 0
+
+
+def can_close(j: dict) -> tuple[bool, str]:
+    """(allowed, what to say). Three is recommended, two allowed with a confirmation, fewer: no."""
+    k = reflections_done(j)
+    if k >= REFLECTIONS_RECOMMENDED:
+        return True, ""
+    if k >= REFLECTIONS_MINIMUM:
+        return True, (f"{k} of {REFLECTIONS_RECOMMENDED}. Move on, or try the third first? "
+                      f"Trying all {REFLECTIONS_RECOMMENDED} is recommended.")
+    return False, f"Reflect on at least {REFLECTIONS_MINIMUM} of the {REFLECTIONS_RECOMMENDED} before closing this moment."
+
+
+def move_focus(j: dict, name: str, by_user: bool = True) -> str:
+    """The person (or a kept 'focus' change) moves around the polygon. Allowed at any time;
+    the open moment's cards don't change (its reflections are about what it opened with), but the
+    picture rotates and the model won't override a move the person made when the moment closes."""
+    names = [v["name"] for v in j["values"]]
     n = match_name(name, names)
     if not n:
         raise ValueError(f"no value called {name!r}")
-    run["current_vertex"] = n
-    if n not in run["explored"]:
-        run["explored"].append(n)
-    v = next(v for v in run["values"] if v["name"] == n)
-    left, right = neighbours(run["order"], n)
+    j["current_vertex"] = n
+    if n not in j["explored"]:
+        j["explored"].append(n)
+    m = current_moment(j)
+    if m and by_user:
+        m["moved_by_user"] = True
+    save_journal(j)
+    return n
+
+
+def deepen(j: dict, backend, name: str | None = None) -> str:
+    """Two more invitations for a value (default: the focus) plus a short note, as one stateless call.
+    Stored on the value and in the open moment's notes so the focus card can show it."""
+    names = [v["name"] for v in j["values"]]
+    n = match_name(name or j["current_vertex"], names)
+    if not n:
+        raise ValueError(f"no value called {name!r}")
+    v = next(v for v in j["values"] if v["name"] == n)
+    left, right = neighbours(j["order"], n)
     have = v.get("invitations", [])
     kinds_left = [k for k in INVITATION_KINDS if k not in {i["kind"] for i in have}]
     prompt = fill(
         PROMPT_DEEPEN + PROMPT_DEEPEN_FORMAT,
-        activity=run["activity"], aspect=run["aspect"], value=n, description=v.get("description", ""),
+        activity=j["activity"], aspect=j["aspect"], value=n, description=v.get("description", ""),
         relation=v.get("relation", ""), left=left, right=right, kinds=INVITATION_KINDS_TEXT,
+        plain=PLAIN_LANGUAGE_RULE,
         user_word_note=f' They call it "{v["user_name"]}".' if v.get("user_name") else "",
         existing_note=(" They already have these invitations for it: "
-                       + " / ".join(f"({i['kind']}) {i['invitation']}" for i in have)) if have else "",
+                       + " / ".join(i["invitation"] for i in have)) if have else "",
         kinds_note=f" (choose from: {', '.join(kinds_left)})" if 0 < len(kinds_left) < 4 else "",
     )
     raw = strip_thinking(backend.complete(prompt, step="deepen", max_tokens=3000))
-    added = []
     try:
         items = parse_json(tag(raw, "invitations") or "[]")
     except (ValueError, json.JSONDecodeError):
         items = []
     for item in items if isinstance(items, list) else []:
         if isinstance(item, dict) and item.get("invitation"):
-            inv = {"kind": norm_kind(item.get("kind")), "invitation": str(item["invitation"]).strip()}
+            inv = {"kind": norm_kind(item.get("kind")), "invitation": plain(str(item["invitation"]))}
             if inv["invitation"] not in {i["invitation"] for i in v.get("invitations", [])}:
                 v.setdefault("invitations", []).append(inv)
-                added.append(inv)
     message = tag(raw, "message") or re.sub(r"<invitations>.*?</invitations>", "", raw, flags=re.S).strip()
-    run["focused"].append({"value": n, "message": message, "time": now()})
-    log_turn(run, "deepen", value=n, invitations_added=added, message=message, prompt=prompt)
-    save_run(run)
+    v["more"] = message
+    save_journal(j)
     return message
 
 
-def far_side(run: dict) -> list[str]:
-    hops = hops_from(run["order"], run["current_vertex"])
-    return [n for n in run["order"] if hops[n] >= 3]
+# ---- chat with queued changes -----------------------------------------------------------
+def far_side(j: dict) -> list[str]:
+    hops = hops_from(j["order"], j["current_vertex"])
+    return [n for n in j["order"] if hops[n] >= 3]
 
 
-def build_chat_prompt(run: dict) -> str:
-    by_name = {v["name"]: v for v in run["values"]}
-    ordered = [by_name[n] for n in run["order"]]
-    turns = run["chat"][-10:]
+def moments_summary(j: dict) -> str:
+    closed = [m for m in j["moments"] if m.get("closed")]
+    if not closed:
+        return "No moments closed yet; this is their first."
+    lines = ["Earlier moments (focus, and a line from each reflection):"]
+    for m in closed[-4:]:
+        refl = "; ".join(f"{k}: {short(t, 70)}" for k, t in m["reflections"].items())
+        lines.append(f"- Moment {m['number']}, focus {m['current_vertex']}. {refl}")
+    return "\n".join(lines)
+
+
+def queued_text(j: dict) -> str:
+    m = current_moment(j)
+    kept = [q for q in (m["queued"] if m else []) if q["status"] == "kept"]
+    return ", ".join(describe_change(q) for q in kept) or "none"
+
+
+def denied_text(j: dict) -> str:
+    m = current_moment(j)
+    den = [q for q in (m["queued"] if m else []) if q["status"] == "denied"]
+    return ", ".join(describe_change(q) for q in den) or "none"
+
+
+def describe_change(q: dict) -> str:
+    t = q["type"]
+    if t == "star":
+        return f"mark {q['value']} as resonating"
+    if t == "add":
+        return f"add {q['name']}" + (f" in place of {q['replaces']}" if q.get("replaces") else "")
+    if t == "rename":
+        return f"call {q['value']} “{q['word']}”"
+    if t == "focus":
+        return f"move the focus to {q['value']}"
+    return t
+
+
+def build_chat_prompt(j: dict) -> str:
+    by_name = {v["name"]: v for v in j["values"]}
+    ordered = [by_name[n] for n in j["order"]]
+    turns = j["chat"][-12:]
     transcript = "\n".join(f"{'Them' if t['role'] == 'user' else 'You'}: {t['text']}" for t in turns) or "(nothing yet)"
-    far = far_side(run)
-    user_text = " ".join(t["text"].lower() for t in run["chat"] if t["role"] == "user")
+    far = far_side(j)
+    user_text = " ".join(t["text"].lower() for t in j["chat"] if t["role"] == "user")
     mentioned_far = any(n.lower() in user_text for n in far)
-    replies = sum(1 for t in run["chat"] if t["role"] == "assistant")
+    replies = sum(1 for t in j["chat"] if t["role"] == "assistant")
     if far and replies < 2 and not mentioned_far:
         far_side_rule = (f"End with one short question asking whether any value on the far side of the polygon "
                          f"({', '.join(far)}) catches their interest, even though it isn't near their focus.")
     else:
-        far_side_rule = "Don't ask about the far side of the polygon again; respond to what they said."
+        far_side_rule = "Don't ask about the far side of the polygon; respond to what they said."
     return fill(
         PROMPT_CHAT + PROMPT_CHAT_FORMAT,
-        activity=run["activity"], aspect=run["aspect"], answer=run["answer"], current=run["current_vertex"],
+        activity=j["activity"], aspect=j["aspect"], answer=j["answer"], current=j["current_vertex"],
         values_list=values_list_text(ordered, with_user_words=True),
-        explored=", ".join(run["explored"]) or "none", starred=", ".join(run["starred"]) or "none",
-        far=", ".join(far) or "none", transcript=transcript, far_side=far_side_rule,
+        explored=", ".join(j["explored"]) or "none", starred=", ".join(j["starred"]) or "none",
+        far=", ".join(far) or "none", moments_summary=moments_summary(j),
+        queued=queued_text(j), denied=denied_text(j), transcript=transcript, far_side=far_side_rule,
     )
 
 
-def apply_polygon_update(run: dict, update: dict, backend) -> dict:
-    """Enforce the rules on a <polygon_update> from the chat step (spec §5):
-    - star: only existing values
-    - rename: only existing values, and the word must be non-empty
-    - add: at most 2 per turn; each must replace an existing value, unless the polygon has fewer than
-      12 vertices, in which case it is appended; the focus, starred and renamed values can't be replaced
-    - current_vertex: only an existing value; moving there counts as exploring it
-    After a swap the polygon is re-ordered (embeddings, or the model) and the new values get invitations.
-    Returns what was actually applied."""
-    applied = {"star": [], "add": [], "rename": {}, "current_vertex": None, "dropped": []}
-    if not isinstance(update, dict):
-        return applied
-    names = [v["name"] for v in run["values"]]
-    by_name = {v["name"]: v for v in run["values"]}
+def queue_from_update(j: dict, update: dict) -> list[dict]:
+    """Turn a <polygon_update> block into queued changes on the open moment. Nothing is applied here.
+    Validation now: names must exist (or not, for add), words non-empty, no catch-alls, no duplicates of
+    something already queued or denied this moment."""
+    m = current_moment(j)
+    if not m or not isinstance(update, dict):
+        return []
+    names = [v["name"] for v in j["values"]]
+    existing = {(q["type"], q.get("value") or q.get("name")) for q in m["queued"]}
+    denied = {(q["type"], q.get("value") or q.get("name")) for q in j["denied"]}
+    out = []
+
+    def push(q: dict):
+        key = (q["type"], q.get("value") or q.get("name"))
+        if key in existing or key in denied:
+            return
+        existing.add(key)
+        q["id"] = f"q{len(m['queued']) + 1}"
+        q["status"] = "pending"
+        q["time"] = now()
+        m["queued"].append(q)
+        out.append(q)
 
     for s in update.get("star") or []:
-        n = match_name(s, names)
-        if n and n not in run["starred"]:
-            run["starred"].append(n)
-            applied["star"].append(n)
-
-    for old, word in (update.get("rename") or {}).items() if isinstance(update.get("rename"), dict) else []:
-        n = match_name(old, names)
-        if n and str(word or "").strip():
-            by_name[n]["user_name"] = str(word).strip()
-            applied["rename"][n] = by_name[n]["user_name"]
-
-    protected = {run["current_vertex"], *run["starred"], *[v["name"] for v in run["values"] if v.get("user_name")]}
-    for item in (update.get("add") or [])[:2]:
-        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+        s = s if isinstance(s, dict) else {"value": s}
+        n = match_name(s.get("value"), names)
+        if n and n not in j["starred"]:
+            push({"type": "star", "value": n, "reason": str(s.get("reason") or "").strip()})
+    for r in update.get("rename") or []:
+        if not isinstance(r, dict):
             continue
-        new = {"name": str(item["name"]).strip(), "description": str(item.get("description") or "").strip(),
-               "relation": str(item.get("relation") or "").strip()}
-        if match_name(new["name"], names) or is_vague(new["name"]):
-            applied["dropped"].append(new["name"])
+        n = match_name(r.get("value"), names)
+        word = str(r.get("word") or "").strip()
+        if n and word:
+            push({"type": "rename", "value": n, "word": word, "reason": str(r.get("reason") or "").strip()})
+    for a in update.get("add") or []:
+        c = _clean_value(a)
+        if not c or has_name(c["name"], names) or is_vague(c["name"]):
             continue
-        replaces = match_name(item.get("replaces", ""), names)
-        if replaces in protected:
-            replaces = None
-        if replaces:
-            i = names.index(replaces)
-            run["values"][i] = new
-            run["order"][run["order"].index(replaces)] = new["name"]
-            names[i] = new["name"]
-            applied["add"].append({"name": new["name"], "replaces": replaces})
-            log_turn(run, "swap", old=replaces, new=new["name"])
-        elif len(run["values"]) < 12:
-            run["values"].append(new)
-            run["order"].append(new["name"])
-            names.append(new["name"])
-            applied["add"].append({"name": new["name"], "replaces": None})
-            log_turn(run, "swap", old=None, new=new["name"])
-        else:
-            applied["dropped"].append(new["name"])
-        protected.add(new["name"])
-
-    cv = match_name(update.get("current_vertex", ""), names)
-    if cv and cv != run["current_vertex"]:
-        run["current_vertex"] = cv
-        applied["current_vertex"] = cv
-        if cv not in run["explored"]:
-            run["explored"].append(cv)
-
-    if applied["add"]:
-        reorder(run, backend)
-        run_invitations(backend, run, only=[a["name"] for a in applied["add"]])
-    return applied
+        replaces = match_name(a.get("replaces", ""), names)
+        push({"type": "add", "name": c["name"], "new": c, "replaces": replaces,
+              "reason": str(a.get("reason") or "").strip()})
+    f = update.get("focus")
+    if isinstance(f, dict):
+        n = match_name(f.get("value"), names)
+        if n and n != j["current_vertex"]:
+            push({"type": "focus", "value": n, "reason": str(f.get("reason") or "").strip()})
+    return out
 
 
-def reorder(run: dict, backend) -> None:
-    """Re-order the polygon after its values changed. Embeddings when that's how it was ordered
-    (and the backend can embed); otherwise one small model call."""
-    names = [v["name"] for v in run["values"]]
-    current = run["current_vertex"]
-    emb = order_by_embeddings(run["values"], backend) if run.get("order_mode") == "embed" else None
-    if emb:
-        order, score, _ = emb
-        run["order"], run["order_embed"] = order, order
-        run["similarity"]["embed_order"] = round(score, 4)
-    else:
-        prompt = fill(PROMPT_REORDER + PROMPT_REORDER_FORMAT, activity=run["activity"], n_values=len(names),
-                      values_list=values_list_text(run["values"]))
-        raw = strip_thinking(backend.complete(prompt, step="reorder", max_tokens=1500))
-        try:
-            layout = parse_json(tag(raw, "polygon") or raw)
-        except (ValueError, json.JSONDecodeError):
-            layout = {}
-        run["order"] = repair_order(layout.get("order") if isinstance(layout, dict) else None, names)
-        run["order_model"] = list(run["order"])
-    if current not in run["order"]:
-        run["current_vertex"] = run["order"][0]
+def decide_queued(j: dict, qid: str, keep: bool) -> dict | None:
+    """Keep or deny a queued change. Kept changes wait for close, except 'focus', which applies now
+    (moving around the polygon is always the person's to do)."""
+    m = current_moment(j)
+    if not m:
+        return None
+    q = next((q for q in m["queued"] if q["id"] == qid), None)
+    if not q or q["status"] != "pending":
+        return q
+    q["status"] = "kept" if keep else "denied"
+    q["decided"] = now()
+    if not keep:
+        j["denied"].append({"type": q["type"], "value": q.get("value") or q.get("name"), "moment": m["number"]})
+    elif q["type"] == "focus":
+        move_focus(j, q["value"], by_user=True)
+        q["status"] = "applied"
+    save_journal(j)
+    return q
 
 
-def chat_turn(run: dict, backend, text: str) -> tuple[str, dict]:
-    """One chat turn: a single stateless call built from the saved run. Returns (reply, applied update).
-    The <polygon_update> block, if any, is stripped from the reply and applied with the rules above."""
+def chat_turn(j: dict, backend, text: str) -> tuple[str, list[dict]]:
+    """One chat turn: a single stateless call built from the journal. Returns (reply, newly queued changes).
+    A <polygon_update> block is stripped from the reply and QUEUED, never applied."""
     text = text.strip()
-    run["chat"].append({"role": "user", "text": text, "time": now()})
-    prompt = build_chat_prompt(run)
+    j["chat"].append({"role": "user", "text": text, "time": now()})
+    prompt = build_chat_prompt(j)
     raw = strip_thinking(backend.complete(prompt, step="chat", max_tokens=1500))
     reply = re.sub(r"<polygon_update>.*", "", raw, flags=re.S).strip()
     block = tag(raw, "polygon_update")
@@ -969,108 +1250,339 @@ def chat_turn(run: dict, backend, text: str) -> tuple[str, dict]:
             update = parse_json(block)
         except (ValueError, json.JSONDecodeError):
             print("  [warn] chat: couldn't parse <polygon_update>; ignoring it", file=sys.stderr)
-            update = {}
-    applied = apply_polygon_update(run, update, backend) if update else {}
-    run["chat"].append({"role": "assistant", "text": reply, "applied": applied, "time": now()})
-    log_turn(run, "chat", user=text, reply=reply, update=update, applied=applied)
-    save_run(run)
-    return reply, applied
+    queued = queue_from_update(j, update) if update else []
+    j["chat"].append({"role": "assistant", "text": reply, "queued": [q["id"] for q in queued],
+                      "moment": current_moment(j)["number"] if current_moment(j) else None, "time": now()})
+    save_journal(j)
+    return reply, queued
+
+
+# ---- closing a moment ---------------------------------------------------------------------
+def _apply_star(j: dict, name: str) -> bool:
+    if name in j["starred"]:
+        return False
+    j["starred"].append(name)
+    return True
+
+
+def _apply_rename(j: dict, name: str, word: str) -> bool:
+    v = next((v for v in j["values"] if v["name"] == name), None)
+    if not v or not word:
+        return False
+    v["user_name"] = word
+    return True
+
+
+def _apply_add(j: dict, new: dict, replaces: str | None, protected: set[str]) -> str | None:
+    """Add a value, replacing `replaces` (or the least-connected unprotected value if that isn't allowed,
+    or appending if there's room). Returns the replaced name ("" for appended) or None if dropped."""
+    names = [v["name"] for v in j["values"]]
+    if has_name(new["name"], names) or is_vague(new["name"]):
+        return None
+    if replaces in protected:
+        replaces = None
+    if not replaces and len(j["values"]) >= TOTAL_VALUES[1]:
+        candidates = [n for n in names if n not in protected]
+        replaces = candidates[-1] if candidates else None
+        if not replaces:
+            return None
+    if replaces:
+        i = names.index(replaces)
+        j["values"][i] = new
+        j["order"][j["order"].index(replaces)] = new["name"]
+        return replaces
+    j["values"].append(new)
+    j["order"].append(new["name"])
+    return ""
+
+
+def close_moment(j: dict, backend) -> dict:
+    """Close the open moment: one stateless call reads the reflections (with the kept queue), then the
+    code applies, in this order and within MAX_SLOT_CHANGES slot changes: kept queued changes (oldest
+    first), then the model's stars and adds; moves the focus (the person's own move wins over the model);
+    re-orders if slots changed; writes invitations for new values; opens the next moment. Returns the
+    closed moment."""
+    m = current_moment(j)
+    if not m:
+        raise ValueError("no open moment")
+    ok, _ = can_close(j)
+    if not ok:
+        raise ValueError("not enough reflections to close this moment")
+    by_name = {v["name"]: v for v in j["values"]}
+    focus, left, right = m["cards"]
+
+    def invs(n):
+        return " / ".join(i["invitation"] for i in by_name.get(n, {}).get("invitations", [])) or "(none)"
+
+    kept = [q for q in m["queued"] if q["status"] == "kept"]
+    slots_from_kept = sum(1 for q in kept if q["type"] == "add")
+    slots_left = max(0, MAX_SLOT_CHANGES - slots_from_kept)
+    moved = m["moved_by_user"] or j["current_vertex"] != m["current_vertex"]
+    prompt = fill(
+        PROMPT_CLOSE + PROMPT_CLOSE_FORMAT,
+        activity=j["activity"], aspect=j["aspect"],
+        focus=focus, focus_invitations=invs(focus), focus_reflection=m["reflections"].get(focus, "(not written)"),
+        left=left, left_invitations=invs(left), left_reflection=m["reflections"].get(left, "(not written)"),
+        right=right, right_invitations=invs(right), right_reflection=m["reflections"].get(right, "(not written)"),
+        values_list=values_list_text([by_name[n] for n in j["order"]], with_user_words=True, with_levels=True),
+        starred=", ".join(j["starred"]) or "none", explored=", ".join(j["explored"]) or "none",
+        focus_rule=(f"They moved their focus themselves during this moment, to {j['current_vertex']}; that stands."
+                    if moved else "They haven't moved their focus during this moment."),
+        kept=", ".join(describe_change(q) for q in kept) or "none",
+        slots_left=slots_left,
+        next_focus_instruction=("null (they chose their own focus)" if moved else
+                                "the value on the polygon their reflections suggest they should look at next: "
+                                "usually one of the three they tried, or a neighbour of it, whichever their words "
+                                "point at; or null to stay where they are"),
+    )
+    data, raw = ask_json(backend, prompt, "close", 3000)
+    if not isinstance(data, dict):
+        data = {}
+
+    applied: list[dict] = []
+    slots_used = 0
+    protected = {j["current_vertex"], *j["starred"], *[v["name"] for v in j["values"] if v.get("user_name")]}
+    names = [v["name"] for v in j["values"]]
+
+    # 1. kept queued changes, oldest first
+    for q in kept:
+        if q["type"] == "star" and _apply_star(j, q["value"]):
+            applied.append({"type": "star", "value": q["value"], "from": "chat"})
+        elif q["type"] == "rename" and _apply_rename(j, q["value"], q["word"]):
+            applied.append({"type": "rename", "value": q["value"], "word": q["word"], "from": "chat"})
+        elif q["type"] == "add":
+            if slots_used >= MAX_SLOT_CHANGES:
+                q["status"] = "rolled"  # rolls over to the next moment
+                continue
+            rep = _apply_add(j, dict(q["new"]), q.get("replaces"), protected)
+            if rep is not None:
+                slots_used += 1
+                protected.add(q["name"])
+                applied.append({"type": "add", "name": q["name"], "replaces": rep or None, "from": "chat"})
+        if q["status"] == "kept":
+            q["status"] = "applied"
+
+    # 2. the model's reading of the reflections
+    names = [v["name"] for v in j["values"]]
+    for s in data.get("star") or []:
+        n = match_name(s, names)
+        if n and _apply_star(j, n):
+            applied.append({"type": "star", "value": n, "from": "reflections"})
+    for a in (data.get("add") or []):
+        if slots_used >= MAX_SLOT_CHANGES:
+            break
+        c = _clean_value(a)
+        if not c:
+            continue
+        rep = _apply_add(j, c, match_name(a.get("replaces", ""), names), protected)
+        if rep is not None:
+            slots_used += 1
+            protected.add(c["name"])
+            names = [v["name"] for v in j["values"]]
+            applied.append({"type": "add", "name": c["name"], "replaces": rep or None, "from": "reflections"})
+
+    # 3. the focus: the person's move stands; otherwise the model's suggestion
+    if not moved:
+        nf = match_name(data.get("next_focus"), [v["name"] for v in j["values"]])
+        if nf and nf != j["current_vertex"]:
+            move_focus(j, nf, by_user=False)
+            applied.append({"type": "focus", "value": nf, "from": "reflections"})
+
+    # 4. re-order if slots changed, and write invitations for the new values
+    new_names = [a["name"] for a in applied if a["type"] == "add"]
+    if new_names:
+        reorder(j, backend)
+        run_invitations(backend, j, only=new_names)
+
+    # roll pending (undecided) queued changes over to the next moment, as still pending
+    rolled = [dict(q, status="pending") for q in m["queued"] if q["status"] in ("pending", "rolled")]
+
+    m["closed"] = now()
+    m["applied"] = applied
+    m["changed"] = str(data.get("changed") or "").strip() or _changed_text(applied)
+    m["note"] = str(data.get("note") or "").strip()
+    m["prompt"] = prompt
+    m["raw"] = raw
+
+    nxt = start_moment(j, changed=m["changed"], note=m["note"])
+    for q in rolled:
+        q["id"] = f"q{len(nxt['queued']) + 1}"
+        nxt["queued"].append(q)
+    save_journal(j)
+    return m
+
+
+def _changed_text(applied: list[dict]) -> str:
+    if not applied:
+        return "Nothing on the polygon changed. Your focus stays where it is."
+    parts = []
+    for a in applied:
+        if a["type"] == "focus":
+            parts.append(f"Your focus moved to {a['value']}.")
+        elif a["type"] == "star":
+            parts.append(f"{a['value']} is now marked as something that resonates.")
+        elif a["type"] == "add":
+            parts.append(f"{a['name']} was added" + (f" in place of {a['replaces']}." if a.get("replaces") else "."))
+        elif a["type"] == "rename":
+            parts.append(f"{a['value']} is now called “{a['word']}”.")
+    return " ".join(parts)
+
+
+def reorder(j: dict, backend) -> None:
+    """Re-order the polygon after its values changed. Embeddings when that's how it was ordered
+    (and the backend can embed); otherwise one small model call."""
+    names = [v["name"] for v in j["values"]]
+    current = j["current_vertex"]
+    emb = order_by_embeddings(j["values"], backend, j["activity"]) if j.get("order_mode") == "embed" else None
+    if emb:
+        order, score, _ = emb
+        j["order"], j["order_embed"] = order, order
+        j["similarity"]["embed_order"] = round(score, 4)
+    else:
+        prompt = fill(PROMPT_REORDER + PROMPT_REORDER_FORMAT, activity=j["activity"], n_values=len(names),
+                      values_list=values_list_text(j["values"], with_levels=True))
+        raw = strip_thinking(backend.complete(prompt, step="reorder", max_tokens=1500))
+        try:
+            layout = parse_json(tag(raw, "polygon") or raw)
+        except (ValueError, json.JSONDecodeError):
+            layout = {}
+        j["order"] = repair_order(layout.get("order") if isinstance(layout, dict) else None, names)
+        j["order_model"] = list(j["order"])
+    if current not in j["order"]:
+        j["current_vertex"] = j["order"][0]
 
 
 # =============================================================================
 # SAVING, LOADING, RENDERING TO MARKDOWN
 # =============================================================================
-def card_markdown(run: dict, name: str, heading: str) -> str:
-    v = next(v for v in run["values"] if v["name"] == name)
-    star = " ★" if name in run["starred"] else ""
+def card_markdown(j: dict, name: str, heading: str, with_reflection: bool = True) -> str:
+    v = next(v for v in j["values"] if v["name"] == name)
+    star = " ★" if name in j["starred"] else ""
     title = display_name(v) + (f" (was: {v['name']})" if v.get("user_name") else "")
     out = [f"**{heading} · {title}{star}**", f"{v.get('description', '')} {v.get('relation', '')}".strip()]
     for inv in v.get("invitations", []):
-        out.append(f"- *{inv['kind']}* — {inv['invitation']}")
+        out.append(f"- {inv['invitation']}")
     if v.get("find"):
-        out.append(f"*What people find there:* {v['find']}")
+        out.append(f"*{v['find']}*")
     if v.get("near"):
         out.append(f"*Next to your focus:* {v['near']}")
+    m = current_moment(j)
+    if with_reflection and m and name in m["cards"]:
+        r = m["reflections"].get(name)
+        out.append(f"*Your reflection:* {r}" if r else "*Your reflection:* (after you've tried this, reflect on what happened)")
     return "\n\n".join(out)
 
 
-def cards_markdown(run: dict) -> str:
+def cards_markdown(j: dict) -> str:
     """The focus card, the two neighbours, and the two further around, as Markdown."""
-    order, current = run["order"], run["current_vertex"]
+    order, current = j["order"], j["current_vertex"]
     hops = hops_from(order, current)
     left, right = neighbours(order, current)
-    parts = [card_markdown(run, current, "Your focus"),
-             card_markdown(run, left, "Next to you"), card_markdown(run, right, "Next to you")]
+    parts = [card_markdown(j, current, "Your focus"),
+             card_markdown(j, left, "Next to you"), card_markdown(j, right, "Next to you")]
     for n in order:
         if hops[n] == 2:
-            parts.append(card_markdown(run, n, "Further around"))
+            parts.append(card_markdown(j, n, "Further around", with_reflection=False))
     return "\n\n---\n\n".join(parts)
 
 
-def message_markdown(run: dict) -> str:
-    parts = [f"# Values in {run['activity']}", cards_markdown(run)]
-    for f in reversed(run.get("focused", [])):
-        parts.append(f"## Looking closer at {f['value']}\n\n{f['message']}")
-    parts.append(run["message"])
+def moments_markdown(j: dict) -> str:
+    parts = []
+    for m in j["moments"]:
+        state = "open" if m["closed"] is None else f"closed {m['closed'][:10]}"
+        parts.append(f"### Moment {m['number']} · {state} · focus {m['current_vertex']}")
+        if m.get("changed"):
+            parts.append(m["changed"])
+        for n in m["cards"]:
+            r = m["reflections"].get(n)
+            if r:
+                parts.append(f"- **{n}:** {r}")
+        if m.get("note"):
+            parts.append(f"*{m['note']}*")
     return "\n\n".join(parts)
 
 
-def save_run(run: dict) -> Path:
-    """Redraw the polygon and write message.md + session.json. Called after every change."""
-    run_dir = Path(run["run_dir"])
-    run_dir.mkdir(parents=True, exist_ok=True)
-    img = run_dir / "polygon.png"
-    draw_polygon(run["values"], run["order"], run["current_vertex"], run["activity"], img,
-                 explored=set(run["explored"]), starred=set(run["starred"]))
-    (run_dir / "message.md").write_text(message_markdown(run), encoding="utf-8")
-    (run_dir / "session.json").write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
+def journal_markdown(j: dict) -> str:
+    m = current_moment(j)
+    head = f"# {j['activity']} · Moment {m['number'] if m else len(j['moments'])}"
+    return "\n\n".join([head, cards_markdown(j), j["message"], "## Moments", moments_markdown(j)])
+
+
+def save_journal(j: dict) -> Path:
+    """Redraw the polygon and write journal.md + journal.json. Called after every change."""
+    d = Path(j["dir"])
+    d.mkdir(parents=True, exist_ok=True)
+    j["updated"] = now()
+    img = d / "polygon.png"
+    draw_polygon(j["values"], j["order"], j["current_vertex"], img,
+                 explored=set(j["explored"]), starred=set(j["starred"]))
+    (d / "journal.md").write_text(journal_markdown(j), encoding="utf-8")
+    (d / "journal.json").write_text(json.dumps(j, indent=2, ensure_ascii=False), encoding="utf-8")
     return img
 
 
-def load_run(path: str | Path) -> dict:
-    """Reopen a saved run (session.json) so the conversation can continue later."""
+def load_journal(path: str | Path) -> dict:
+    """Reopen a saved journal (journal.json or its folder) so the moments can continue."""
     path = Path(path)
-    run = json.loads(path.read_text(encoding="utf-8"))
-    run["run_dir"] = str(path.parent)
-    for key, default in (("explored", []), ("starred", []), ("focused", []), ("chat", []), ("turns", [])):
-        run.setdefault(key, default)
-    return run
+    if path.is_dir():
+        path = path / "journal.json"
+    j = json.loads(path.read_text(encoding="utf-8"))
+    j["dir"] = str(path.parent)
+    for key, default in (("explored", []), ("starred", []), ("moments", []), ("chat", []), ("denied", [])):
+        j.setdefault(key, default)
+    return j
 
 
-def list_runs(out: str | Path = "runs") -> list[Path]:
-    """Run folders that have a session.json, newest first."""
+def list_journals(out: str | Path = "journals") -> list[dict]:
+    """Journals on disk, newest-updated first, with a one-line state for the picker."""
     root = Path(out)
     if not root.exists():
         return []
-    return sorted((p for p in root.iterdir() if (p / "session.json").exists()), key=lambda p: p.name, reverse=True)
+    found = []
+    for p in root.iterdir():
+        f = p / "journal.json"
+        if not f.exists():
+            continue
+        try:
+            j = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        m = j["moments"][-1] if j.get("moments") else None
+        if m and m.get("closed") is None:
+            k = len([t for t in m["reflections"].values() if t.strip()])
+            state = f"Moment {m['number']} · open since {m['opened'][:10]} · {k} of {REFLECTIONS_RECOMMENDED} reflections"
+        else:
+            state = "no open moment"
+        found.append({"dir": str(p), "slug": p.name, "activity": j.get("activity", p.name), "state": state,
+                      "updated": j.get("updated", "")})
+    return sorted(found, key=lambda x: x["updated"], reverse=True)
 
 
-def save_notes(run: dict, text: str) -> Path:
-    """Researcher notes live next to the run they describe."""
-    path = Path(run["run_dir"]) / "notes.md"
+def save_notes(j: dict, text: str) -> Path:
+    """Researcher notes live next to the journal they describe."""
+    path = Path(j["dir"]) / "notes.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
 
 
-def load_notes(run: dict) -> str:
-    path = Path(run["run_dir"]) / "notes.md"
+def load_notes(j: dict) -> str:
+    path = Path(j["dir"]) / "notes.md"
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 # =============================================================================
-# DRAWING
+# DRAWING: the polygon only (the page carries everything else)
 # =============================================================================
-# ordinal blue ramp: darker = closer to the focus
 INK, INK_2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 RAMP = {0: "#104281", 1: "#2a78d6", 2: "#6da7ec"}
 FAR = "#b9b8b2"
 
 
-def draw_polygon(values: list[dict], order: list[str], current: str, activity: str, path: Path,
+def draw_polygon(values: list[dict], order: list[str], current: str, path: Path,
                  explored=(), starred=()) -> None:
     """One vertex per value; neighbours are the most similar values; the focus is rotated to the top.
-    explored: vertices the person has looked closer at (drawn with a ring).
+    explored: vertices the person has had on a card (drawn with a ring).
     starred: vertices the person said resonate (drawn with a star)."""
     import matplotlib
 
@@ -1087,14 +1599,12 @@ def draw_polygon(values: list[dict], order: list[str], current: str, activity: s
     pts = [(math.cos(a), math.sin(a)) for a in angles]
     hops = [min(k, n - k) for k in range(n)]  # steps around the polygon from the focus
 
-    fig = plt.figure(figsize=(14, 8.2), facecolor=SURFACE)
-    ax = fig.add_axes([0.02, 0.04, 0.56, 0.84])
-    side = fig.add_axes([0.60, 0.04, 0.38, 0.84])
-    for a in (ax, side):
-        a.set_facecolor(SURFACE)
-        a.axis("off")
-    ax.set_xlim(-1.75, 1.75)
-    ax.set_ylim(-1.45, 1.6)
+    fig = plt.figure(figsize=(8.6, 7.4), facecolor=SURFACE)
+    ax = fig.add_axes([0.02, 0.02, 0.96, 0.96])
+    ax.set_facecolor(SURFACE)
+    ax.axis("off")
+    ax.set_xlim(-1.78, 1.78)
+    ax.set_ylim(-1.5, 1.5)
     ax.set_aspect("equal")
 
     # whole polygon = everything the activity offers; shaded wedge = the next ring to explore
@@ -1113,7 +1623,7 @@ def draw_polygon(values: list[dict], order: list[str], current: str, activity: s
     for k, (name, (x, y), h) in enumerate(zip(ring, pts, hops)):
         color = RAMP.get(h, FAR)
         size = {0: 380, 1: 220, 2: 150}.get(h, 100)
-        if name in explored:  # a ring around vertices the person has looked closer at
+        if name in explored:  # a ring around vertices the person has had on a card
             ax.scatter([x], [y], s=size * 2.6, facecolors="none", edgecolors=color if h <= 2 else INK_2,
                        linewidths=1.4, zorder=3.5)
         ax.scatter([x], [y], s=size, color=color, edgecolor=SURFACE, linewidth=2, zorder=4)
@@ -1122,43 +1632,8 @@ def draw_polygon(values: list[dict], order: list[str], current: str, activity: s
         va = "bottom" if y > 0.85 else "top" if y < -0.85 else "center"
         label = ("★ " if name in starred else "") + display_name(by_name[name])
         label = textwrap.fill(label, 18)
-        ax.text(lx, ly, label, ha=ha, va=va, fontsize=11.5 if h <= 1 else 10.5,
+        ax.text(lx, ly, label, ha=ha, va=va, fontsize=12 if h <= 1 else 11,
                 fontweight="bold" if h == 0 else "normal", color=INK if h <= 2 else INK_2, zorder=5)
-
-    fig.text(0.03, 0.95, f"Values in {activity}", fontsize=19, fontweight="bold", color=INK)
-    fig.text(0.03, 0.915, "Neighbouring vertices are the most similar values. Start with the two next to your focus, then keep going around.",
-             fontsize=11, color=INK_2)
-
-    # side panel: what each highlighted vertex means, and its first invitation
-    def block(y, heading, name, color, width=60):
-        v = by_name[name]
-        side.scatter([0.015], [y - 0.012], s=90, color=color, transform=side.transAxes, clip_on=False)
-        title = display_name(v) + ("  ★" if name in starred else "")
-        side.text(0.05, y, f"{heading}  ·  {title}", transform=side.transAxes, fontsize=12,
-                  fontweight="bold", color=INK, va="top")
-        if v.get("user_name"):  # their word replaced the label; keep the original visible, small
-            side.text(0.98, y - 0.004, f"was: {v['name']}", transform=side.transAxes, fontsize=8.5,
-                      color=INK_2, va="top", ha="right", style="italic")
-        body = textwrap.fill(f"{v.get('description', '')} {v.get('relation', '')}".strip(), width)
-        side.text(0.05, y - 0.045, body, transform=side.transAxes, fontsize=10, color=INK_2, va="top",
-                  linespacing=1.35)
-        y -= 0.045 + 0.032 * (body.count("\n") + 1)
-        invs = v.get("invitations") or []
-        if invs:
-            inv = textwrap.fill(f"{invs[0]['kind']}: {invs[0]['invitation']}", width)
-            side.text(0.05, y - 0.012, inv, transform=side.transAxes, fontsize=10, color=RAMP[0], va="top",
-                      style="italic", linespacing=1.35)
-            y -= 0.012 + 0.032 * (inv.count("\n") + 1)
-        return y - 0.04
-
-    y = 0.98
-    y = block(y, "Your focus", ring[0], RAMP[0])
-    y = block(y, "Next to you", ring[-1], RAMP[1])  # the vertex on the left of the picture first
-    y = block(y, "Next to you", ring[1], RAMP[1])
-    further = [display_name(by_name[ring[-2]]), display_name(by_name[ring[2]])] if n > 4 else []
-    if further and y > 0.04:
-        side.text(0.05, y, "Then further around:  " + ",  ".join(further), transform=side.transAxes,
-                  fontsize=10.5, color=INK_2, va="top", style="italic")
 
     fig.savefig(path, dpi=160, facecolor=SURFACE)
     plt.close(fig)
@@ -1189,13 +1664,13 @@ def show_markdown(md: str) -> None:
         print(md)
 
 
-def chat_loop(run: dict, backend, open_images: bool) -> None:
+def chat_loop(j: dict, backend, open_images: bool) -> None:
     """A tiny terminal version of the website's interactions, for testing without Streamlit."""
-    names = [v["name"] for v in run["values"]]
     print("\nKeep going. Type a message to chat, or:\n"
-          "  /pick <value>            look closer at a vertex (focus moves there)\n"
-          "  /word <value> = <word>   your own word for a value\n"
-          "  /cards                   show the cards again      /quit\n")
+          "  /reflect <value> = <text>   write your reflection on one of this moment's three cards\n"
+          "  /close                      close this moment (after at least two reflections)\n"
+          "  /focus <value>              move around the polygon yourself\n"
+          "  /keep <id>  /deny <id>      decide a queued change        /cards   /moments   /quit\n")
     while True:
         try:
             line = input("> ").strip()
@@ -1204,41 +1679,58 @@ def chat_loop(run: dict, backend, open_images: bool) -> None:
             return
         if not line:
             continue
+        names = [v["name"] for v in j["values"]]
+        m = current_moment(j)
         if line in ("/quit", "/q", "/exit"):
             return
         if line == "/cards":
-            show_markdown(cards_markdown(run))
-            continue
-        if line.startswith("/pick "):
-            n = match_name(line[6:], names)
-            if not n:
-                print(f"  no value called {line[6:]!r}; values: {', '.join(names)}")
-                continue
-            show_markdown(deepen(run, backend, n))
-            show_markdown(cards_markdown(run))
-        elif line.startswith("/word "):
+            show_markdown(cards_markdown(j))
+        elif line == "/moments":
+            show_markdown(moments_markdown(j))
+        elif line.startswith("/reflect "):
             if "=" not in line:
-                print("  usage: /word <value> = <your word>")
+                print("  usage: /reflect <value> = <text>")
                 continue
-            value, word = line[6:].split("=", 1)
-            n = match_name(value.strip(), names)
-            if not n:
-                print(f"  no value called {value.strip()!r}")
+            value, text = line[9:].split("=", 1)
+            try:
+                set_reflection(j, value.strip(), text)
+                print(f"  reflection saved ({reflections_done(j)} of {REFLECTIONS_RECOMMENDED}); cards: {', '.join(m['cards'])}")
+            except ValueError as e:
+                print(f"  {e}")
+        elif line == "/close":
+            ok, msg = can_close(j)
+            if not ok:
+                print(f"  {msg}")
                 continue
-            rename_value(run, n, word)
-            print(f"  {n} is now labelled {word.strip()!r}")
+            if msg:
+                print(f"  {msg}")
+                if input("  close anyway? [y/N] ").strip().lower() != "y":
+                    continue
+            closed = close_moment(j, backend)
+            print(f"\n  Moment {closed['number']} closed. {closed['changed']}\n")
+            if closed.get("note"):
+                print(f"  {closed['note']}\n")
+            show_markdown(cards_markdown(j))
+        elif line.startswith("/focus "):
+            try:
+                n = move_focus(j, line[7:])
+                print(f"  focus is now {n}")
+            except ValueError as e:
+                print(f"  {e}; values: {', '.join(names)}")
+        elif line.startswith("/keep ") or line.startswith("/deny "):
+            q = decide_queued(j, line[6:].strip(), keep=line.startswith("/keep"))
+            print(f"  {q['id']} {q['status']}: {describe_change(q)}" if q else "  no such queued change")
         else:
-            reply, applied = chat_turn(run, backend, line)
+            reply, queued = chat_turn(j, backend, line)
             show_markdown(reply)
-            if any(applied.get(k) for k in ("star", "add", "rename", "current_vertex")):
-                print(f"  [polygon updated: {json.dumps(applied)}]")
-            names = [v["name"] for v in run["values"]]
+            for q in queued:
+                print(f"  [queued {q['id']}: {describe_change(q)} — {q.get('reason', '')}]  /keep {q['id']} or /deny {q['id']}")
         if open_images:
-            open_file(Path(run["run_dir"]) / "polygon.png")
+            open_file(Path(j["dir"]) / "polygon.png")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Dialectical activity value search (v2)")
+    ap = argparse.ArgumentParser(description="Dialectical activity value search (v3: moments)")
     ap.add_argument("--backend", choices=["claude", "local", "mock"], default=os.getenv("LLM_BACKEND", "claude"))
     ap.add_argument("--model", help="model for the participant-facing steps (and hidden steps unless --hidden-model)")
     ap.add_argument("--hidden-model", help="optional cheaper/faster model for the hidden steps")
@@ -1246,7 +1738,8 @@ def main() -> None:
     ap.add_argument("--order", choices=["auto", "embed", "model"], default=os.getenv("ORDER_MODE", "auto"),
                     help="how to order the polygon: embeddings when available (auto/embed) or the model")
     ap.add_argument("--answer", help="skip the interactive question and use this answer")
-    ap.add_argument("--out", default="runs", help="folder to save each run in")
+    ap.add_argument("--journal", help="reopen a journal by its folder name under --out")
+    ap.add_argument("--out", default=os.getenv("JOURNALS_DIR", "journals"), help="folder that holds the journals")
     ap.add_argument("--no-open", action="store_true", help="don't open the polygon image automatically")
     ap.add_argument("--chat", action="store_true", help="after the result, keep going in the terminal")
     args = ap.parse_args()
@@ -1254,91 +1747,118 @@ def main() -> None:
     final_llm = make_backend(args.backend, args.model, args.embed_model)
     hidden_llm = make_backend(args.backend, args.hidden_model, args.embed_model) if args.hidden_model else final_llm
 
-    # ---- visible: opening question ------------------------------------------------
-    print(f"\n{OPENING_QUESTION}\n")
-    answer = args.answer or input("> ").strip()
-    if args.answer:
-        print(f"> {answer}")
-
-    # ---- hidden 0: pull out {activity} and {aspect} -------------------------------
-    activity, aspect = extract(hidden_llm, answer)
-    while not activity:
-        activity = input("\nWhat's the activity or hobby?\n> ").strip()
-    while not aspect:
-        aspect = input(f"\nWhat's one thing you want to get better at in {activity}?\n> ").strip()
-
-    print("\nThinking about what else this activity might hold for you…", flush=True)
-    run = run_search(args.backend, final_llm, hidden_llm, answer, activity, aspect, args.out, args.order)
+    if args.journal:
+        j = load_journal(Path(args.out) / args.journal)
+        print(f"\nReopened {j['activity']} · {list_journals(args.out)[0]['state'] if list_journals(args.out) else ''}\n")
+    else:
+        print(f"\n{OPENING_QUESTION}\n")
+        answer = args.answer or input("> ").strip()
+        if args.answer:
+            print(f"> {answer}")
+        activity, aspect = extract(hidden_llm, answer)
+        while not activity:
+            activity = input("\nWhat's the activity or hobby?\n> ").strip()
+        while not aspect:
+            aspect = input(f"\nWhat's one thing you want to get better at in {activity}?\n> ").strip()
+        print("\nThinking about what else this activity might hold for you…", flush=True)
+        j = open_journal(args.backend, final_llm, hidden_llm, answer, activity, aspect, args.out, args.order)
+        print()
+        show_markdown(j["message"])
 
     print()
-    show_markdown(cards_markdown(run))
-    print()
-    show_markdown(run["message"])
-    img = Path(run["run_dir"]) / "polygon.png"
-    print(f"\nPolygon saved to {img}  (order: {run['order_mode']}"
-          + (f", neighbour similarity {run['similarity']}" if run["similarity"] else "") + ")")
+    show_markdown(cards_markdown(j))
+    img = Path(j["dir"]) / "polygon.png"
+    print(f"\nPolygon saved to {img}  (order: {j['order_mode']}"
+          + (f", neighbour similarity {j['similarity']}" if j["similarity"] else "") + ")")
     if not args.no_open:
         open_file(img)
     if args.chat:
-        chat_loop(run, final_llm, open_images=not args.no_open)
+        chat_loop(j, final_llm, open_images=not args.no_open)
 
 
 # =============================================================================
 # MOCK DATA (for --backend mock)
 # =============================================================================
 _MOCK_VALUES = [
-    {"name": "Grip strength", "description": "The capacity to hold smaller and smaller holds for longer.",
-     "relation": "Finger strength opens up harder problems, which is why it's the first thing most new boulderers chase."},
-    {"name": "Tendon and body care", "description": "Listening to your body and training in a way you can sustain.",
-     "relation": "Fingers adapt slowly; climbers who last learn rest, warm-ups and patience as part of the craft."},
-    {"name": "Footwork", "description": "Placing your feet precisely and trusting them.",
-     "relation": "Good feet take weight off your hands, so they quietly do much of the work grip gets credit for."},
-    {"name": "Movement efficiency", "description": "Climbing with the least wasted effort.",
-     "relation": "Hips close to the wall and straight arms let you climb longer and more smoothly."},
-    {"name": "Flow", "description": "Full absorption in movement, where thinking falls away.",
-     "relation": "On problems slightly below your limit, bouldering can become a kind of moving meditation."},
-    {"name": "Movement aesthetics", "description": "Appreciating how a sequence looks and feels, not just whether it goes.",
-     "relation": "Climbers talk about beautiful moves; style becomes its own reason to repeat a problem."},
-    {"name": "Creative setting", "description": "Inventing your own problems and eliminates.",
-     "relation": "Making up climbs on the spray wall turns you from consumer of problems into author of them."},
-    {"name": "Route reading", "description": "Seeing the solution in the holds before you leave the ground.",
-     "relation": "Reading a problem is a puzzle-solving pleasure that gets richer as your movement vocabulary grows."},
-    {"name": "Connection to place", "description": "Relating to rock, landscape and the history of an area.",
-     "relation": "Outdoor bouldering ties climbing to particular boulders, seasons and the people who climbed them first."},
-    {"name": "Community and shared beta", "description": "Belonging to a group that works problems together.",
-     "relation": "Sessions are social; spotting, cheering and trading beta are central to how bouldering is done."},
-    {"name": "Facing fear", "description": "Committing to moves that feel scary and learning how to fall.",
-     "relation": "Highballs and dynamic moves teach a practical courage that carries well beyond the gym."},
-    {"name": "Projecting persistence", "description": "Returning to one hard problem over many sessions.",
-     "relation": "Projecting teaches patience and the satisfaction of slow, hard-won understanding."},
+    {"name": "Grip strength", "level": 1, "description": "The capacity to hold smaller and smaller holds for longer.",
+     "relation": "Finger strength opens up harder problems, which is why it's the first thing most new boulderers chase.",
+     "inside": "feeling where your weight sits in your hands and how long you can trust them"},
+    {"name": "Tendon and body care", "level": 3, "description": "Listening to your body and training in a way you can sustain.",
+     "relation": "Fingers adapt slowly; climbers who last learn rest, warm-ups and patience as part of the craft.",
+     "inside": "noticing the small signals your body sends before anything hurts"},
+    {"name": "Footwork", "level": 2, "description": "Placing your feet precisely and trusting them.",
+     "relation": "Good feet take weight off your hands, so they quietly do much of the work grip gets credit for.",
+     "inside": "feeling where your body is and letting your feet decide what your hands have to do"},
+    {"name": "Movement efficiency", "level": 3, "description": "Climbing with the least wasted effort.",
+     "relation": "Hips close to the wall and straight arms let you climb longer and more smoothly.",
+     "inside": "feeling the wall through your hips and finding the line where nothing is forced"},
+    {"name": "Flow", "level": 5, "description": "Full absorption in movement, where thinking falls away.",
+     "relation": "On problems slightly below your limit, bouldering can become a kind of moving meditation.",
+     "inside": "losing the sense of deciding, so one move simply follows the last"},
+    {"name": "Movement aesthetics", "level": 4, "description": "Appreciating how a sequence looks and feels, not just whether it goes.",
+     "relation": "Climbers talk about beautiful moves; style becomes its own reason to repeat a problem.",
+     "inside": "caring about how a sequence looks and feels, and wanting to do it again for that"},
+    {"name": "Creative setting", "level": 3, "description": "Inventing your own problems and eliminates.",
+     "relation": "Making up climbs on the spray wall turns you from consumer of problems into author of them.",
+     "inside": "seeing the wall as material and choosing which way a line could go"},
+    {"name": "Route reading", "level": 2, "description": "Seeing the solution in the holds before you leave the ground.",
+     "relation": "Reading a problem is a puzzle-solving pleasure that gets richer as your movement vocabulary grows.",
+     "inside": "seeing the whole problem at once and choosing which way the sequence goes before you touch it"},
+    {"name": "Connection to place", "level": 3, "description": "Relating to rock, landscape and the history of an area.",
+     "relation": "Outdoor bouldering ties climbing to particular boulders, seasons and the people who climbed them first.",
+     "inside": "feeling that this rock has a history and that you are now part of it"},
+    {"name": "Community and shared beta", "level": 3, "description": "Belonging to a group that works problems together.",
+     "relation": "Sessions are social; spotting, cheering and trading beta are central to how bouldering is done.",
+     "inside": "seeing where everyone is and giving what you know so someone else can finish"},
+    {"name": "Facing fear", "level": 3, "description": "Committing to moves that feel scary and learning how to fall.",
+     "relation": "Highballs and dynamic moves teach a practical courage that carries well beyond the gym.",
+     "inside": "noticing the moment you hesitate and what it takes to go anyway"},
+    {"name": "Projecting persistence", "level": 3, "description": "Returning to one hard problem over many sessions.",
+     "relation": "Projecting teaches patience and the satisfaction of slow, hard-won understanding.",
+     "inside": "coming back to the same few moves and seeing them differently each time"},
 ]
 
 _MOCK_INVITATION_BY_KIND = {
-    "inversion": "Keep the goal you came with for one session, but hold it for what it makes you do: notice every hold where your fingers have to decide something.",
-    "constraint": "For a session, you may only use the biggest holds you can find, and see what the climbing becomes.",
+    "inversion": "Next time you climb, keep the goal you came with, but notice every hold where your fingers have to decide something.",
+    "constraint": "For one session, only use the biggest holds you can find, and see what the climbing becomes.",
     "attention": "Pick one wall and watch what every other climber does with their feet before you touch it.",
     "stance": "Climb one session the way someone who comes for the people would: spot everyone, work every problem out loud, and leave when they leave.",
 }
 
 
+def _mock_values(prompt: str) -> str:
+    return json.dumps(_MOCK_VALUES)
+
+
 def _mock_invitations(prompt: str) -> str:
     """Build one invitation per value listed in the prompt, so the mock works after swaps too."""
     items = []
-    for m in re.finditer(r"^\d+\. (.+?) \(hops (\d+), suggested kind: (\w+)\)", prompt, flags=re.M):
+    for m in re.finditer(r"^\d+\. (.+?) \(hops (\d+), suggested shape: (\w+)\)", prompt, flags=re.M):
         name, hops, kind = m.group(1), int(m.group(2)), m.group(3)
-        invitation = _MOCK_INVITATION_BY_KIND.get(kind, _MOCK_INVITATION_BY_KIND["constraint"])
-        items.append({"value": name, "kind": kind, "invitation": invitation,
-                      "find": f"People who have bouldered for years tend to say {name.lower()} is where the climbing started to feel like theirs.",
+        inv = _MOCK_INVITATION_BY_KIND.get(kind, _MOCK_INVITATION_BY_KIND["constraint"])
+        items.append({"value": name, "kind": kind, "invitation": inv,
+                      "find": f"People who've bouldered for years often say {name.lower()} is where the climbing started to feel like theirs.",
                       "near": f"{name} and your focus share the same holds; you meet it on the way." if hops in (1, 2) else ""})
     return json.dumps(items)
+
+
+def _mock_reorder(prompt: str) -> str:
+    names = re.findall(r"^\d+\. (.+?): ", prompt, flags=re.M)
+    return "<polygon>\n" + json.dumps({"order": names}) + "\n</polygon>"
 
 
 def _mock_chat(prompt: str) -> str:
     """Pick a canned chat reply from what the person just said (the last "Them:" line in the prompt)."""
     them = re.findall(r"^Them: (.*)$", prompt, flags=re.M)
     last = (them[-1] if them else "").lower()
-    if "resonat" in last or "beta" in last:
-        return _MOCK_CHAT["update"]
+    if "teach" in last:
+        return _MOCK_CHAT["add"]
+    if "resonat" in last:
+        return _MOCK_CHAT["star"]
+    if "focus on" in last:
+        return _MOCK_CHAT["focus"]
+    if "call it" in last:
+        return _MOCK_CHAT["rename"]
     if "once i'm good" in last or "once i am good" in last or "when i'm good" in last:
         return _MOCK_CHAT["pushback"]
     return _MOCK_CHAT["plain"]
@@ -1346,20 +1866,34 @@ def _mock_chat(prompt: str) -> str:
 
 _MOCK_CHAT = {
     "plain": (
-        "That makes sense, and it's worth noticing how often the climbers who get passed the best beta are the ones "
-        "who hang around after they fall off. Next session, try staying at the wall for the five minutes after your "
-        "last attempt. Does anything on the far side of the polygon, like connection to place or facing fear, catch "
-        "your interest even though it's nowhere near grip strength?"),
-    "update": (
-        "Then that's one to keep. If what you liked was the trading of beta, you've already found something that doesn't "
-        "wait on your fingers. There's a value here that isn't on your polygon yet: teaching, the moment you explain a move "
-        "to someone newer than you. I'll put it on.\n"
+        "The climbers who get passed the best beta are usually the ones who hang around after they fall off. "
+        "Next session, try staying at the wall for the five minutes after your last attempt and see who talks to you. "
+        "Does anything on the far side of the polygon, like connection to place or facing fear, catch your interest "
+        "even though it's nowhere near grip strength?"),
+    "add": (
+        "That's a value of its own: the moment you explain a move to someone newer than you. It isn't on your polygon. "
+        "I've queued it for the end of this moment, in place of connection to place; keep it or deny it below.\n"
         "<polygon_update>\n"
-        '{"star": ["Community and shared beta"],\n'
-        ' "add": [{"name": "Teaching a move", "description": "Explaining a sequence to someone newer than you.",\n'
-        '          "relation": "Bouldering gyms run on this; the first time you give beta that works, the problem becomes partly yours.",\n'
-        '          "replaces": "Connection to place"}],\n'
-        ' "rename": {"Community and shared beta": "the hang"}}\n'
+        '{"add": [{"name": "Teaching a move", "description": "Explaining a sequence to someone newer than you.", '
+        '"relation": "Bouldering gyms run on this; the first time you give beta that works, the problem becomes partly yours.", '
+        '"level": 3, "inside": "seeing a problem through someone else\'s eyes and finding words for what your body knows", '
+        '"replaces": "Connection to place", "reason": "you said the best part of last session was showing someone the heel hook"}]}\n'
+        "</polygon_update>"),
+    "star": (
+        "Then that's one to keep. If what you liked was the trading of beta, you've found something that doesn't wait on "
+        "your fingers. I've queued a mark on community and shared beta for the end of this moment.\n"
+        "<polygon_update>\n"
+        '{"star": [{"value": "Community and shared beta", "reason": "you said the beta trading resonates"}]}\n'
+        "</polygon_update>"),
+    "focus": (
+        "You can move there whenever you like; I've queued it, and if you keep it the focus moves now.\n"
+        "<polygon_update>\n"
+        '{"focus": {"value": "Route reading", "reason": "you said you want to focus on reading problems"}}\n'
+        "</polygon_update>"),
+    "rename": (
+        "That's a better word for it than mine. I've queued the rename for the end of this moment.\n"
+        "<polygon_update>\n"
+        '{"rename": [{"value": "Community and shared beta", "word": "the hang", "reason": "you call it the hang"}]}\n'
         "</polygon_update>"),
     "pushback": (
         "Fair. A counterexample from the gym: the people laughing hardest on a Tuesday night are usually working a problem "
@@ -1368,9 +1902,23 @@ _MOCK_CHAT = {
 }
 
 
-def _mock_reorder(prompt: str) -> str:
-    names = re.findall(r"^\d+\. (.+?): ", prompt, flags=re.M)
-    return "<polygon>\n" + json.dumps({"order": names}) + "\n</polygon>"
+def _mock_close(prompt: str) -> str:
+    """Read the reflections out of the prompt: star what was liked, move the focus if the model may."""
+    refl = re.findall(r'^(FOCUS|NEXT TO IT): (.+?)\n.*?Their reflection: """(.*?)"""', prompt, flags=re.M | re.S)
+    star = [name for _, name, text in refl if re.search(r"\b(liked|loved|resonat|more of)\b", text, re.I)]
+    may_move = "null (they chose their own focus)" not in prompt
+    next_focus = None
+    if may_move:
+        best = max(refl, key=lambda r: len(r[2]), default=None)
+        if best and best[0] == "NEXT TO IT":
+            next_focus = best[1]
+    return json.dumps({
+        "next_focus": next_focus, "star": star, "add": [],
+        "changed": (f"Your focus moves to {next_focus}, because that's the reflection you had most to say about. "
+                    if next_focus else "Your focus stays where it is. ") + (
+                    f"{', '.join(star)} now counts as something that resonates." if star else "Nothing else changes."),
+        "note": "Your reflections point at the feet more than the fingers. Keep an eye on what your hands do when your feet are quiet.",
+    })
 
 
 MOCK_REPLIES = {
@@ -1378,7 +1926,7 @@ MOCK_REPLIES = {
     "example": ("If that person focuses too hard on grip strength, they will miss out on things like the quiet "
                 "satisfaction of reading a problem, the flow of moving well on easier climbs, and the friendships "
                 "built while spotting and trading beta."),
-    "values": json.dumps(_MOCK_VALUES),
+    "values": _mock_values,
     "polygon": (
         "<polygon>\n" + json.dumps({"order": [v["name"] for v in _MOCK_VALUES], "current_vertex": "Grip strength"})
         + "\n</polygon>\n<message>\n"
@@ -1390,6 +1938,7 @@ MOCK_REPLIES = {
         "spot them. None of those wait for strong fingers. Most of them are already in the room on your next session.\n"
         "</message>"
     ),
+    "invite": _mock_invitations,
     "deepen": (
         "<invitations>\n"
         '[{"kind": "attention", "invitation": "On your next easy problem, keep your eyes on your feet the whole way up and notice when your hands relax."},\n'
@@ -1401,6 +1950,8 @@ MOCK_REPLIES = {
         "Footwork sits between grip strength and movement efficiency: it is where the two meet.\n</message>"
     ),
     "chat": _mock_chat,
+    "close": _mock_close,
+    "reorder": _mock_reorder,
 }
 
 

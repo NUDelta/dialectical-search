@@ -2,5 +2,5 @@ openai             # only used as a client for a local OpenAI-compatible server 
 matplotlib         # draws the polygon (numpy comes with it; the ordering code uses it)
 python-dotenv      # optional: read settings from .env
 rich               # optional: pretty Markdown in the terminal
-streamlit>=1.40    # the website (app.py); 1.40+ for st.pills
+streamlit>=1.45    # the website (app.py); needs st.segmented_control and st.popover(icon=...)
 pytest             # optional: `pytest -q` runs test_value_search.py
