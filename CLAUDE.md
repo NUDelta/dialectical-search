@@ -1,12 +1,12 @@
-# Dialectical Activity Search (v3: moments)
+# Dialectical Activity Search (v4: moves)
 
 A small prototype. Someone names an activity they're getting into and one thing they want to get better at. They get a **journal** for that activity:
 
-1. **A value polygon:** a picture of the other things the activity offers, arranged so values next to each other are alike in what they ask of the person, with concrete skills and open-ended values mixed around it.
-2. **Moments.** A moment opens with three cards: their focus and the two values beside it, each with something to try next time, in plain words. They go and do the activity. When they come back they write a reflection on each card and close the moment. Only then does the polygon change, and the page says what changed and why. Moments take days or weeks; the journal lives on disk, so nothing is lost between visits.
-3. **Chat** that facilitates, stays inside the activity, and, when something relevant to the polygon comes up, *queues* a change for the person to keep or deny.
+1. **A value polygon:** a picture of the other things the activity offers. Its vertices are clusters of **moves**, each move one thing an experienced practitioner would tell a beginner to try inside the activity as it's actually done: the situation it comes up in (*when*), the thing to try (*try*), and the reason people who do this give (*why*). The clusters are named after the fact, and arranged so that neighbours are alike in what they ask of the person.
+2. **Moments.** A moment opens with three cards: their focus and the two values beside it, each showing one move. Each card first asks *"Have you thought of this before?"* (Haven't / Have, but don't really do it / Do it). They go and do the activity. When they come back they say whether a moment came up to try it, write a reflection on each card, and close the moment. Only then does the polygon change, and the page says what changed and why. Moments take days or weeks; the journal lives on disk, so nothing is lost between visits.
+3. **Chat** that facilitates, stays inside the activity, and, when something relevant to the polygon comes up, *queues* a change for the person to keep or deny. A **reframe** of the goal itself ("want to make X the thing you're working on for now?") is one such queued change.
 
-This is still a sketch, built to test whether the idea works. The rest of this file explains why it exists, how it works, which design choices matter, and what to build next. It's written so that someone (or Claude Code) can pick up the project without any other context. `READING.md` has the sources behind the design, with citations and an honest account of how solid each part is. `dialectical_search_spec_v3.md` is the spec v3 was built from; `dialectical_search_spec.md` is v2's.
+This is still a sketch, built to test whether the idea works. The rest of this file explains why it exists, how it works, which design choices matter, and what to build next. It's written so that someone (or Claude Code) can pick up the project without any other context. `READING.md` has the sources behind the design, with citations and an honest account of how solid each part is. `dialectical_search_spec_v4.md` is the spec v4 was built from; v3's spec, CLAUDE.md and journals live in `../v3-dialectical-search/`.
 
 ---
 
@@ -16,27 +16,29 @@ This is still a sketch, built to test whether the idea works. The rest of this f
 
 People starting a hobby usually describe it as one measurable goal: *bench 225*, *stronger fingers for crimps*, *make more shots so people pass to me*. Search engines and chatbots answer that question as asked. You get a training program, some drills, a list of tips. That's useful. But it quietly accepts a **consequentialist** picture of the activity, where the activity is only a way to produce an outcome. C. Thi Nguyen calls the general version of this *value capture*: a simple external measure is clear and easy to act on, so it comes to stand in for the richer thing you cared about.
 
-The bet behind this project is that activities matter mostly because they **expand a person's sense of what's valuable**, not only because of what they produce. A climber who only chases finger strength misses a lot: reading a problem, moving well on easy climbs, the community that forms around a spray wall, the courage of committing to a scary move. Those goods are part of what climbing *is*. A beginner usually can't see them yet, and a goal-shaped question won't surface them.
+The bet behind this project is that activities matter mostly because they **expand a person's sense of what's valuable**, not only because of what they produce. A beginner usually can't see those goods yet, and a goal-shaped question won't surface them.
+
+### What v3 got wrong, and what v4 changes
+
+v3 built the polygon from a list of *values* and hung an *invitation* on each: a plain sentence with no completion condition, forbidden from naming an outcome. The 10/15 diary showed the gap wasn't "values vs. concrete". The things that transferred in a real game were *moves*: set a screen, drop off toward the ball, shoot only when someone's under the rim, call "help". A move is done inside the activity as it's actually done; the activity keeps presenting the situation it applies in; and it comes with the reason an experienced person would give, which is what makes it intelligible. The technique that failed (shooting form, practised for an hour beforehand) failed because there was never a moment in the game to use it. v3's invitation rule, written against techniques, accidentally forbade the thing that worked.
+
+v4 makes the move the unit, lets the values be whatever the moves cluster into, and keeps the reflection loop, which the diary says is the part that works. The vague values (teamwork, bodily awareness) are reached through the specific, so they are cluster names found after the fact, not cards.
 
 ### The ideas behind it
 
-- **Brewer's dialectical activities.** Talbot Brewer (*The Retrieval of Ethics*, 2009) describes activities whose value can't be fully grasped at the start; it becomes clearer through engagement, and each round brings more of it into view. He also criticizes *propositionalism*, the view that every desire is a desire *that* some state of affairs come about. "I want to get better at X" is a classic propositional desire. The tool doesn't talk anyone out of it.
-- **MacIntyre's internal goods.** Goods internal to a practice can only be recognized by someone who has taken part in it (*After Virtue*, ch. 14). That's why "joy and fun" failed as a vertex in the basketball run: the app named a good the person had no experience to recognize. Every value name is therefore tentative, and the person's own word can replace it.
-- **Callard's proleptic reasons.** Agnes Callard (*Aspiration*, 2018): aspirants act on provisional reasons they expect to understand later, and they change by working to see the world differently and by modelling themselves on who they're trying to be. This names what the tool does. It can't hand people values; it can give them proleptic reasons and ways of working to see differently, and then wait for them to come back and say what they found.
-- **Invitations, not steps.** A step has a completion condition and a payoff, and both pull the person back into treating the activity as a means. An *invitation* has no completion condition: it can be done shallowly or deeply, and doing it more shows more. Four shapes, kept internal to the code: *inversion* (Nguyen's striving play), *constraint* (the constraints-led approach), *attention* (Murdoch and Weil; the empirical neighbour is perceptual attunement, Gibson 1979, Fajen et al. 2009, Mann et al. 2007, not Wulf's attentional-focus work, which measures a different thing and whose main effect mostly disappears after correcting for publication bias, McKay et al. 2024; see READING.md §4), *stance* (Callard's self-modelling). The page never shows these labels; the person reads a plain sentence.
-- **Moments, reflections, and the person's own word.** The cycle of trying, coming back and reflecting is where Brewer's "engagement" and Callard's "working to see differently" happen. Côté's work on *deliberate play* is the closest empirical support for the premise that playful, varied engagement is not a detour from getting good; self-determination theory (Ryan & Deci) is why the person keeps control of the focus and of every change.
+- **Brewer's dialectical activities.** Talbot Brewer (*The Retrieval of Ethics*, 2009): activities whose value can't be fully grasped at the start; it becomes clearer through engagement. His critique of *propositionalism* ("I want to get better at X" as a desire *that* something come about) is the frame; a `loosen` move is anti-propositionalism in miniature: the beginner holds a rule, the experienced player holds a disposition with exceptions.
+- **MacIntyre's internal goods.** Goods internal to a practice can only be recognized by someone who has taken part in it (*After Virtue*, ch. 14). Every cluster name is therefore tentative and the person's own word can replace it; a practice also has a vocabulary, and speaking it is partial membership (the `name` op).
+- **Callard's proleptic reasons.** Agnes Callard (*Aspiration*, 2018): aspirants act on provisional reasons they expect to understand later. A move's `why` is exactly that; the reflection box is where the person says what it turned out to be for. "Comes after" (the `after` field, and a deferred goal after a reframe) is the aspirant accepting an order she doesn't yet understand.
+- **The move rule, not the invitation rule.** A move is done inside the activity, without pausing it, not in a practice set apart from it. It has no count and no completion condition. It carries the reason an experienced practitioner would give, in the activity's own terms. Its `why` may say *what happens* if you do or don't do it; it may not *promise* what the person will get. It never shows its tags.
+- **Moments, the check, transfer, and the person's own word.** The cycle of trying, coming back and reflecting is where Brewer's "engagement" and Callard's "working to see differently" happen. The check tells the data (and the close prompt) whether a card was new, known-but-not-lived, or already done. The transfer flag is the number the diary is about: did the activity give the person a chance to use what was on the card? Self-determination theory (Ryan & Deci) is why the person keeps control of the focus, of every queued change, and of the goal.
 
 ### What the tool does about it
 
-- **It starts from the person's actual goal.** Wanting to improve is legitimate. The first message is how to pursue the goal well over the long term; the focus card's first invitation keeps the goal and holds it differently for a session.
-- **Then it widens the frame, one moment at a time.** The two values beside the focus get something to try; the far side waits. Neighbours are close to what the person already cares about, so they're reachable. The far side shows how much more there is.
-- **The name comes after the experience.** Each card says what long-time practitioners tend to find there, as a provisional reason. The reflection box is where the person says what *they* found; chat turns a better word into a queued rename.
-- **The polygon changes slowly and says why.** At most two value slots change per moment. The focus moves where the person puts it, or, if they haven't moved, where their reflections point. Every change is stated in words on the page.
-- **Chat facilitates and queues.** It stays inside the activity, questions "I'll enjoy it once I'm good" with a concrete counterexample, asks once about the far side, and queues rather than applies. Kept changes apply at close; a kept *focus* change applies at once, because moving around the polygon is always the person's to do.
-
-### Where this is headed
-
-The longer-term plan is to fine-tune a model on multi-turn examples in which the assistant gets to know the person over weeks and supports the activity's flourishing in their life. v3 is the first version whose data has that shape: each moment pairs three invitations with the person's own account of what happened, and each chat turn records what was proposed and whether they kept it. The researcher's notes sit next to the journal in `notes.md`.
+- **It starts from the person's actual goal.** Wanting to improve is legitimate. PROMPT MOVES asks for 3–5 moves about the aspect itself, done differently (a condition on it, a rule about it loosened, less of it and more of the thing just before it); the cluster nearest the aspect is the first focus, named with the person's own word.
+- **Then it widens the frame, one moment at a time.** The two values beside the focus each show a move; the far side waits. "Look closer" shows the cluster's next move.
+- **The name comes after the experience.** Clusters are named from their moves; the person's word can replace the name via chat.
+- **The polygon changes slowly and says why.** At most two vertices change per moment. A card whose moment didn't come up twice running advances to the cluster's next move (a card change, not a vertex change). Every change is stated in words on the page.
+- **Chat facilitates and queues.** Kept changes apply at close; a kept *focus* or *reframe* applies at once, because where to stand, and what to work on, are always the person's to decide.
 
 ---
 
@@ -44,10 +46,10 @@ The longer-term plan is to fine-tune a model on multi-turn examples in which the
 
 1. They're asked: *"Tell me about an activity or hobby you are newly exploring and/or are interested in and what you want to get better at in that activity."* (Or they reopen a journal from the sidebar.)
 2. They answer in their own words. If the activity or the goal is missing, one short follow-up asks for it.
-3. They get the page: a menu bar of values (their focus marked), the polygon with a caption and an info button, the focus card and the two "next to you" cards (each with things to try, the "people who've done this for years" line, and a reflection box), "further around" folded, the chat, and the moments history folded.
-4. They go and do the activity. Days later they come back (the journal is where they left it), write reflections, maybe chat, keep or deny whatever got queued, and close the moment. The next moment opens with what changed, in words.
+3. They get the page: the title line (*activity · aspect*), a menu bar of values (their focus marked), the polygon with a caption and an info button, the focus card and the two "next to you" cards (each with **When** / **Try** / **Why**, the three-answer check, and, once answered, the transfer question and the reflection box), "further around" folded, anything queued for them to keep or deny (a moment-1 reframe shows here), the chat, and the moments history folded.
+4. They go and do the activity. Days later they come back (the journal is where they left it), answer the checks, say whether moments came up, write reflections, maybe chat, keep or deny whatever got queued, and close the moment. The next moment opens with what changed, in words.
 
-The participant never sees the intermediate prompts, the example sentence, the raw values list, or the invitation shapes.
+The participant never sees the intermediate prompts, the raw move list, the clusters' move ids, or the tags (`kind`, `who`, `phase`, `op`, `targets`, `rank`, `state`).
 
 ---
 
@@ -57,108 +59,127 @@ The participant never sees the intermediate prompts, the example sentence, the r
 participant ── answers the opening question
                     │
    EXTRACT ─────────────► activity, aspect
-   PROMPT 1 ────────────► example                (one sentence, kept as a variable)
-   PROMPT 2 ────────────► values [10-12]         (name, description, relation, level 1-5, inside; re-asked once
-                                                   if catch-alls or the level spread is off)
-   ORDER ───────────────► embedding order        (embed `inside`; center; remove concreteness; mixing penalty)
-   PROMPT 3 ────────────► model order + current vertex + message
-   INVITATIONS ─────────► one per value          (kind [internal], invitation [plain], find, near)
+   PROMPT 1 ────────────► example                          (one sentence, kept as a variable)
+   PROMPT MOVES ────────► phases, 20-30 moves, first three (re-asked once if move_problems() finds something)
+   CLUSTER ─────────────► 8-12 clusters                    (centered embeddings; agglomerative; or the model when it can't embed)
+   PROMPT NAME ─────────► name + inside + find per cluster (PROMPT 3's text, new format block) + the message
+   ORDER ───────────────► cycle over cluster centroids      (v3's greedy + 2-opt, unchanged)
                     │
-   moment 1 opens ──────► journals/<slug>/journal.json  (+ journal.md, polygon.png)
+   moment 1 opens ──────► journals/<slug>/journal.json  (+ journal.md, polygon.png); focus = the cluster nearest the aspect
+                         (+ a queued reframe, if one of the first three moves is a substitute about the aspect)
                     │
    while the moment is open (days or weeks, across tab closes):
      MOVE FOCUS   menu bar ─────────► focus moves; the moment's cards stay; the model won't override at close
-     CHAT         one turn ─────────► reply + optional <polygon_update> → QUEUED (keep / deny)
-     DEEPEN       "look closer" ────► two more invitations + a note on the focus value
-     REFLECT      three boxes ──────► saved as typed
-   CLOSE          reflections + kept queue ─► stars, ≤2 slot changes, next focus, "what changed" in words
-   REORDER        if slots changed (embeddings, or the model when embeddings are off)
+     CHECK        one tap per card ─► new / known: the box opens; done: "What's it been like?" now, then MODIFY swaps
+                                      a condition / loosen / pair in as the card's move
+     LOOK CLOSER  "look closer" ────► the cluster's next move (generated by MORE only when the cluster is exhausted)
+     CHAT         one turn ─────────► reply + optional <polygon_update> → QUEUED (keep / deny; a kept focus or reframe applies now)
+     REFLECT      transfer yes/no + three boxes ─► saved as typed
+   CLOSE          reflections + transfer + checks + kept queue ─► stars, next focus, ≤2 vertex changes (a kept add joins
+                  a cluster or becomes a vertex), advance-on-two-misses, optional reframe, "what changed" in words
+   REORDER        if vertices changed (embeddings, or the model when embeddings are off)
                     │
    moment 2 opens ...
 ```
 
 | Step | Function | Model call |
 |---|---|---|
-| extract, prompt 1, prompt 2 | `extract()`, `run_prompt_1()`, `run_prompt_2()` | hidden |
-| order | `order_by_embeddings()` | embeddings |
-| prompt 3 | `run_prompt_3()` | final |
-| invitations | `run_invitations()` | final |
-| open the journal | `open_journal()` (all of the above, then `start_moment()`) | — |
+| extract, prompt 1 | `extract()`, `run_prompt_1()` | hidden |
+| moves | `run_prompt_moves()` (one re-ask; `repair_moves()` on the keep-anyway path) | final |
+| cluster + order | `cluster_by_embeddings()` → `embed_all()`, `agglomerate()`, `centroids()`, `best_cycle()` | embeddings (hidden backend) |
+| name | `run_prompt_name()` → `build_clusters()`, `name_aspect_cluster()` | final |
+| open the journal | `open_journal()` (all of the above, then `start_moment()`, `propose_moment1_reframe()`) | — |
 | move focus | `move_focus()` | none |
-| reflect | `set_reflection()`, `can_close()` | none |
+| check | `check_move()`; `set_reflection_prior()` → `modify_move()` | final (MODIFY, only for "Do it") |
+| look closer | `look_closer()` → `generate_more()` | final (MORE, only when exhausted) |
+| reflect | `set_transfer()`, `set_reflection()`, `can_close()` | none |
 | chat | `chat_turn()` → `queue_from_update()`; `decide_queued()` | final |
-| look closer | `deepen()` | final |
-| close | `close_moment()` → `_apply_*()`, `reorder()`, `run_invitations(only=new)`, `start_moment()` | final (+ embeddings) |
+| close | `close_moment()` → `_apply_add()` (`join_or_new()`, `replaceable_vertex()`), `advance_card()`, `name_new_clusters()`, `reorder()`, `start_moment()`, `queue_reframe()` | final (+ embeddings; NAME when a vertex was added) |
 
-Each step is a **separate, stateless call** with no shared chat history. State lives in the **journal dict** (`new_journal()` lists its keys), which `save_journal()` writes to disk after every change and the website reloads on every run. The first search can use a cheaper model for the structural steps (`--hidden-model`).
+Each step is a **separate, stateless call** with no shared chat history. State lives in the **journal dict** (`new_journal()` lists its keys), which `save_journal()` writes to disk after every change and the website reloads on every run. The hidden model (`--hidden-model`) now covers EXTRACT, PROMPT 1 and the embeddings; the moves, names, MODIFY, MORE, chat and close are the person's text and run on the final model.
 
 ---
 
 ## Design decisions and why
 
-Carried over from v1/v2 (see the v2 CLAUDE.md in git history for the long form): two variables for all placeholders; `fill()` instead of f-strings; model-filled slots in square brackets; format blocks separate from Travis's prompt text; the model returns an ordering and the code draws; defensive parsing (`parse_json`, `ask_json` retry, `match_name`, `repair_order`, `tag`); the catch-all ban with `is_vague()` and one retry.
+Carried over from v1–v3 (see v3's CLAUDE.md for the long form): two variables for all placeholders; `fill()` instead of f-strings; model-filled slots in square brackets; format blocks separate from Travis's prompt text; the model returns an ordering and the code draws; defensive parsing (`parse_json`, `ask_json` retry, `match_name`, `repair_order`, `tag`); the catch-all ban with `is_vague()`; the greedy + 2-opt cycle; moments; chat that queues and close that applies.
 
-New in v3:
+New in v4:
 
-- **Levels and a spread.** Prompt 2's format block asks for `level` (1–2 concrete skill, 3 nameable quality, 4–5 open-ended) and requires 2–3 / 6–8 / 1–2 with the aspect at 1–2. `spread_problems()` checks; `run_prompt_2()` re-asks once naming the problems and keeps whichever list has fewer. The basketball run had every vertex at the same level of vagueness; this is the fix.
-- **Embed the inside, not the skill.** Each value has an `inside` sentence (what the person attends to while the value is in play, with no skill name and no training words). `embed_text()` embeds `clustering: In {activity}: {inside}` (the prefix is required by `nomic-embed-text` and Ollama doesn't add it). `similarity_matrix()` centers the vectors (removing the shared activity component) and projects out the concreteness direction (mean of level-1–2 vectors minus mean of 4–5). `mixing_penalties()` adds a large penalty for two concrete or two open values as neighbours, so every neighbourhood has range. `adjacent_same_band()` is the check. The mock's bag-of-words goes through the same pipeline.
-- **Invitation shapes stay internal.** `INVITATION_KINDS_TEXT` and `suggested_kind()` guide the model; `PLAIN_LANGUAGE_RULE` forbids the labels in the text; `plain()` strips any the model adds anyway; `KIND_WORDS` is the test.
-- **The journal is the unit of state, and it's on disk.** `journals/<slug>/journal.json` is rewritten after every change (`save_journal()`), and the website calls `load_journal()` on every run, so a tab close costs nothing and two devices could share a folder. `list_journals()` gives the sidebar its one-line states. A second journal for the same activity gets `<slug>-2`.
-- **Moments.** `start_moment()` snapshots the three cards and the order. `set_reflection()` saves as typed. `can_close()` encodes the rule: three recommended, two allowed with a confirmation, fewer not allowed. `close_moment()` makes one call with the three reflections and the kept queue, then applies in code: kept queued changes first (oldest first), then the model's stars and adds, within `MAX_SLOT_CHANGES`; the person's own move of the focus always wins over the model's suggestion; slots changed → `reorder()` and invitations for the new values; the next moment opens with `changed` and `note` in words; undecided or rolled-over queued changes carry into it.
-- **Chat queues, never applies.** `queue_from_update()` validates a `<polygon_update>` (names must exist or be new, no catch-alls, no duplicates of something queued or denied this moment) and stores each item as pending with the model's one-line reason. `decide_queued()` keeps or denies; a kept `focus` applies immediately. The prompt is told what's queued and what was denied so it doesn't repeat itself. `j["denied"]` persists across moments.
-- **The image is only the polygon.** Caption, info popover, cards, and the moment panel are page elements, so they can be read, folded and interacted with.
-- **Every change is data.** Each moment stores its cards, order snapshot, reflections, queued changes with their outcomes, what was applied and the model's words for it, plus the close prompt and raw reply. The chat transcript stores which queued ids each reply produced.
+- **The move is the unit.** `_clean_move()` normalises what the model returns; `move_item_problems()`, `op_problems()` and `move_problems()` say what's wrong in words the one re-ask can quote; `repeated_moves()` (on `move_key()`, the `try` ignoring case, spacing and end punctuation) names a move that repeats an earlier one, and `repair_moves()` keeps the first copy and points `first` / `after` / `targets` at it, because a small model fills a 20-move list by repeating one. `is_drill()` (a count before times / reps / sets / minutes of; practise / drill / exercise as the verb) and `is_promise()` ("will make you", "will improve", "improve your", "get better at", "help you … {aspect}") are the tripwires. `plain()` strips a tag word used as a label at the start of a text (`Kind: notice`, `[condition]`, `(loosen)`, `constraint: …`) and leaves verbs alone.
+- **Which ops each prompt may use is code.** `MOVES_OPS` (extend / substitute / name, plus condition / loosen about the aspect only), `MODIFY_OPS` (condition / loosen / pair), `MORE_OPS` (extend / substitute / name), `CHAT_OPS` (extend / substitute). A target must be the reserved id `aspect` or a move the person said they do (`state: done`); a substitute may target `aspect`, which is what makes a moment-1 reframe proposable. Stray targets are named in the re-ask and stripped on the keep-anyway path.
+- **Clustering on centered embeddings, numpy only.** `embed_all()` embeds every move (prefix `clustering: In {activity}: {when}. {try}`) plus any query text in **one** call and centers on the moves' mean; `agglomerate()` is average-linkage on cosine; `k = clamp(round(n / 2.5), 8, 12)`, never more than n; a cluster may be a single move. The one-call rule matters because the mock's bag of words builds its vocabulary per call, so vectors from two calls are never comparable; nothing stores vectors. When the backend can't embed (the `claude` command), PROMPT NAME groups too and `_repair_groups()` holds the result to 8–12 in code; the first focus is then the cluster with the most moves about the aspect.
+- **PROMPT NAME in PROMPT 3's slot.** Travis's `PROMPT_3_POLYGON` text is unchanged; `{values_list}` carries the clusters as numbered groups of moves (or the flat list, when grouping) and the format blocks ask for name / inside / find per group, an advisory order, and the same two-heading message as v3 (`j["message"]`). The aspect's cluster gets the person's word for the aspect unless the model already used it. A name that is missing, vague, a tag word or a duplicate of another cluster's falls back to `fallback_name()`: the most common content word of the group's `try` lines, skipping `GENERIC_WORDS` (use, take, keep, look…) so a group isn't called "Use"; the mock names every cluster this way. In the grouping variant the model's `order` and `current_vertex` count its own list, so `_repair_groups()` carries each group's position and they are read against the repaired list: an empty or merged-away group resolves to the one holding its moves, and a split's halves stay neighbours.
+- **A sticky pointer per cluster.** `cluster["current"]` is the move the cluster's card shows; `start_moment()` snapshots it into `m["card_moves"]`. It moves only by rule: a "Do it" check swaps the modifying move in (`modify_move()`), and `advance_card()` moves it at close when the same move got `transfer: no` two moments running. A new/known answer never moves it (spec §2.4's "highest-ranked unchecked" is the rule for picking the initial move and the next one, not a per-render recomputation, or the advance rule could never fire). A modifying move's check record carries `of: <done id>`; the page, `journal.md`, `checks_summary()` and `close_cards_text()` read the done move's answer and its what's-it-been-like text through it, never the modifier's own `new`. `moment_fold()` is the one definition of the two "Further around" clusters (the next ring from the live focus, never one of the moment's cards) for the page, `cards_markdown()` and `m["shown"]`; `note_fold_shown()` records their moves at open and again when the person moves the focus. A transfer answer given to the done move before a successful "Try again" is moved onto the swap record (`transfer_before`), not inherited by the modifier.
+- **The check gates the reflection box, in code.** `card_ready()`: the card's move was answered Haven't or Have, or the "Do it" answer's modifying move has been swapped in. `set_reflection()` and `set_transfer()` refuse otherwise; the page simply doesn't draw the box. A check is one tap and final once given. "Do it" opens the "What's it been like, doing this?" box at once; saving it (`set_reflection_prior()`) makes the single PROMPT MODIFY call, because the prompt reads what they wrote. The modifying move is born `new` (it is built from what they said they do) and goes into the cluster right after the done move, which keeps its ✓. A MODIFY reply that restates the done move (`_restates_target()`, same `move_key()`) is named in the one re-ask and, if it comes back the same, dropped: the card keeps the done move and the person is told nothing came back. When PROMPT MODIFY comes back with nothing usable (or no JSON at all: `_ask_move()` swallows the RuntimeError), the attempt is recorded on the check as `modify.failed`, `card_ready()` opens the box on the done move itself, `gate_message()` says what is still missing, and the page offers "Try again".
+- **Transfer, worded by kind.** `TRANSFER_QUESTIONS` holds the four questions byte-for-byte from the spec; `transfer_question(move)` picks one. A `transfer: no` with an empty box counts as a reflection ("nothing came up" is information); a yes with nothing written does not. `reflected_cards()` is the one place that rule lives.
+- **A kept add joins or becomes a vertex.** `join_or_new()`: centered cosine to the nearest centroid at least `JOIN_THRESHOLD` (0.5, a guess until there are real embeddings) joins; otherwise `_apply_add()` makes a one-move cluster, named by one PROMPT NAME call at close (`name_new_clusters()`), replacing the least-explored far-side vertex when there are already 12 (`replaceable_vertex()`; never the focus, a starred or renamed cluster, the aspect's cluster, a "comes after" cluster, or this moment's cards). Only new vertices count toward `MAX_SLOT_CHANGES`; replaced clusters go to `j["retired"]`. Only a vertex-bound add waits for a free slot; a joining add applies whatever the slot count, for the person's kept adds and the model's alike. The protected set grows as the close applies (kept and pending items, model stars, clusters an add joined), so nothing starred or joined in a close is replaced in the same close, and a failed PROMPT MORE at close leaves the pointer where it was instead of aborting half-applied. A failed model call in `reorder()` keeps the order the polygon had (the new vertex is already on its end); the page's Close button and the CLI's /close catch what close_moment raises.
+- **Reframe as a queued change on the goal.** `queue_reframe()` is the one entry for both producers (the open pipeline in moment 1, via a `first` substitute about the aspect with a `to`; the close call's optional `reframe`). The card sentence is rendered by the code from `REFRAME_TEXT` ("Want to make {to} the thing you're working on for now? {aspect} stays on the polygon."); `reframe_problems()` rejects *not / instead of / wrong / actually / really*, an empty, vague, over-long or unchanged `to`, and swaps a bad reason for a neutral line. `reframe_allowed()`: one pending at a time, and nothing for `REFRAME_COOLDOWN` (3) moments after a deny. Kept: `apply_reframe()` changes the aspect at once, moves the focus to the cluster nearest the new aspect (`nearest_cluster()`; by name without embeddings), marks the old aspect's cluster `later` ("comes after") and protects it; `aspect_history` and `reframes` record everything, including skipped proposals and why. Chat never proposes a reframe.
+- **Every rule the spec names lives in code**, not in a prompt: the ops per prompt, the targets rule, the vertex limit and the join threshold, the catch-all ban, the reflection gating, the check gate, the advance rule (`MISSES_TO_ADVANCE`), the reframe cooldown, which cluster a reframe moves the focus to.
+- **The app knows no activity.** No sport, instrument, craft or game is named in `value_search.py` or `app.py`; the two worked examples in PROMPT MOVES' format block come from `EXAMPLE_ACTIVITIES` (playing a piece on an instrument; singing in a choir), which must never get a ground-truth file. `test_no_activity_leak` checks both, and that the app never reads `evals/`. The mock is templated on the two words it reads back out of each prompt. v3's `PROMPT_2_FORMAT`, which named a sport, is gone; `PROMPT_2_VALUES` stays unused.
+- **Every change is data.** `journal.json` holds the phases, every move with its tags and state, the clusters (name, inside, find, move ids, current move, later), the checks (state, time, moment, what it's been like, the modifying move and its prompt and raw reply), per-moment `card_moves`, `shown`, `looked`, `swaps`, `transfer`, the queue with each item's source and outcome, what was applied, the aspect history, the reframes, and the prompts and raw replies of MOVES, NAME and MORE (lists, one per attempt).
 
 ### What the polygon encodes
 
-- One vertex per value (10–12); neighbours are alike in what they ask of the person; concrete and open values are never adjacent to their own kind.
-- The focus is rotated to the top, in bold. A ring marks values that have been on a card; ★ marks values that resonated; a renamed value shows the person's word.
+- One vertex per cluster (8–12); neighbours are alike in what their moves ask of the person.
+- The focus is rotated to the top, in bold. A ring marks clusters that have been on a card; ★ marks clusters that resonated; ✓ marks a cluster holding a move the person already does; a renamed cluster shows the person's word; the old goal after a kept reframe reads "comes after".
 - Solid arrows to the two neighbours, dashed arrows one step further, a shaded wedge for the first ring.
 
 ---
 
 ## Things to keep stable (ask Travis before changing)
 
-- **The prompt text is Travis's wording.** `PROMPT_1_EXAMPLE`, `PROMPT_2_VALUES`, `PROMPT_3_POLYGON` are unchanged from his originals apart from the placeholder mapping and two typo fixes. Steer with the `*_FORMAT` blocks, the new prompts, or the code.
-- **The tone is "and", not "instead of".** The tool never says improving is bad.
-- **An invitation never names an outcome, a benefit or a payoff, never links back to the aspect as a means, and never shows its shape.** If invitations start reading like drills or carrying labels, the prompt is drifting.
-- **Nothing on the polygon changes while a moment is open**, except a focus move the person makes (or keeps from chat). Chat queues; close applies.
-- **At most two value slots change per moment**, the person's own focus move wins, and the page says what changed in words.
-- **Reflections: three recommended, two allowed after a confirmation, fewer never.**
-- **The journal lives on disk and is the only state.** Don't keep anything that matters in `st.session_state` beyond which journal is open.
-- **The hidden steps stay independent calls**, including chat (one call per turn, rebuilt from the journal) and close (one call).
-- **Rules live in code, not in the model**: the spread, the mixing, the slot limit, what can be replaced, what a queued change may do.
+- **The prompt text is Travis's wording.** `PROMPT_1_EXAMPLE`, `PROMPT_2_VALUES` (unused), `PROMPT_3_POLYGON` are unchanged from his originals apart from the placeholder mapping and two typo fixes. Steer with the `*_FORMAT` blocks, the new prompts, or the code.
+- **The move rule** (replaces v3's invitation rule): a move is done inside the activity as the person actually does it, without pausing it, not in a practice set apart from it; no count, no completion condition; it carries the reason an experienced practitioner would give, in the activity's own terms; it never shows its tags. If cards start reading like drills, carrying promises, or showing tags, the prompt is drifting; `is_drill()`, `is_promise()` and `plain()` are the tripwires and the eval's rule-check counts are where it shows.
+- **"And, not instead of" lives at the goal level.** A reframe says "for now" and never removes the old goal (it is marked "comes after" and protected). "Instead" is fine inside a `substitute`.
+- **`condition`, `loosen` and `pair` only ever modify something the person said they do (or the aspect). Never generate them cold.**
+- **The polygon's vertices and order change only at close**, within two vertex changes per moment, and the person's own focus move wins over the model's. While a moment is open only these move: the focus (by the person, or a kept focus / reframe), the card's move by the person's own "Do it" tap, and moves revealed by "Look closer". A rename may not borrow another vertex's name or word (`name_taken()`), so the focus bar's labels stay unique; a journal file that parses but isn't a journal is skipped by the picker.
+- **Reflections: three recommended, two allowed after a confirmation, fewer never.** A `transfer: no` with an empty box counts; the check comes first.
+- **The journal lives on disk and is the only state.** Nothing that matters in `st.session_state` beyond which journal is open (and the transient `pending_*` keys that carry a widget tap to the next run).
+- **The hidden steps stay independent calls**, including chat (one call per turn, rebuilt from the journal) and close (one reading call; naming, re-ordering and advance generation are their own calls).
+- **Rules live in code, not in the model**: which ops each prompt may use, what `targets` may point at, the vertex limit, the join threshold, the advance rule, the reframe cooldown, the catch-all ban, the gating.
+- **The app knows no activity** (spec §10 is a rule, with a test). If coverage on one activity is low, the fix is a more general line in the prompt or a better interview, never an example from that activity.
+- **The sticky pointer is deliberate.** Don't "fix" `card_move()` to recompute the highest-ranked unchecked move on every render; see the design note.
 
 ---
 
 ## Files
 
 ```
-value_search.py            everything: prompts, backends, pipeline, moments, chat + queue, close, ordering, drawing, CLI, mock data
+value_search.py            everything: prompts, backends, the move rule, clustering, pipeline, moments, checks, chat + queue,
+                           reframe, close, ordering, drawing, CLI, mock data
 app.py                     the website (Streamlit); reloads the journal from disk on every run
-test_value_search.py       pytest: helpers, spread, ordering (centering, concreteness, mixing), prompt-2 retry, the whole lifecycle
+test_value_search.py       pytest: helpers, the tripwires and move_problems, clustering, PROMPT MOVES / NAME with a replay backend,
+                           the whole lifecycle on the mock, the check and MODIFY, transfer, reframe, join / advance, the eval,
+                           the activity-leak rule, the page via AppTest
+evals/                     read by the eval script and by people; never by the app
+  README.md                what the numbers mean, how to add an activity
+  interview.md             the activity-neutral script for collecting a ground truth
+  ground_truth/<activity>.md   one file per activity (frontmatter + tagged items); basketball.md is the first
+  run_coverage.py          scores a run or an existing journal against a ground truth (spec §9)
+  results/                 created on first run; one .md (blank hand-check column) + .json per run, plus the runs' journals
 .streamlit/config.toml     keeps the website on localhost only
-requirements.txt           openai (local-server client), matplotlib, python-dotenv, rich, streamlit>=1.45, pytest
+.gitignore                 .env, journals/, evals/results/, __pycache__/, .pytest_cache/
+requirements.txt           openai (local-server client), numpy, matplotlib, python-dotenv, rich, streamlit>=1.45, pytest
 env.example                copy to .env; backend, model names, local server URL, embedding model, order mode, journals folder
-example_polygon_mock.png   a mock journal after one closed moment (a swap, a rename, a star, rings)
 READING.md                 the sources, with citations, where each idea lives in the code, and how solid each part is
-dialectical_search_spec_v3.md   the spec v3 was built from
-dialectical_search_spec.md      v2's spec, as built
+dialectical_search_spec_v4.md   the spec v4 was built from
 journals/                  created on first run; one folder per journal
   <slug>/
-    journal.json           the whole journal: values, order, moments (cards, reflections, queue, what changed), chat, prompts
-    journal.md             cards + message + moments, as Markdown
+    journal.json           the whole journal: moves, clusters, checks, moments (cards, card moves, transfer, reflections,
+                           queue, what changed), chat, reframes, prompts and raw replies
+    journal.md             cards (When / Try / Why, the check, the transfer answer, the reflection) + the message + moments
     polygon.png            the image (redrawn after every change)
     notes.md               researcher notes, if any were saved
 ```
 
 Layout of `value_search.py`, top to bottom:
-1. Constants (`REFLECTIONS_*`, `MAX_SLOT_CHANGES`, `SPREAD`), the opening question, Travis's prompts with their `*_FORMAT` blocks, then the new prompts (invitations, deepen, chat, close, reorder) with the comment block on where each idea comes from.
+1. Constants (`REFLECTIONS_*`, `MAX_SLOT_CHANGES`, `MOVES_RANGE`, `CLUSTERS_RANGE`, `JOIN_THRESHOLD`, `MISSES_TO_ADVANCE`, `REFRAME_COOLDOWN`, the tag sets, `CHECK_LABELS`, `TRANSFER_QUESTIONS`, `EXAMPLE_ACTIVITIES`), the opening question, Travis's prompts with their format blocks, then the new prompts (moves, name, modify, more, chat, close, reorder, the reframe text) with the comment block on where each idea comes from.
 2. Backends: `ClaudeCodeBackend`, `LocalBackend`, `MockBackend`, `make_backend()`; each has `complete()` and `embed()`.
-3. Helpers: parsing and matching; levels (`level_of`, `band`, `spread_problems`); polygon geometry (`hops_from`, `neighbours`, `suggested_kind`); plain-language (`plain`, `KIND_WORDS`); ordering (`embed_text`, `bow_embed`, `similarity_matrix`, `mixing_penalties`, `best_cycle`, `two_opt`, `order_by_embeddings`, `adjacent_same_band`).
-4. The pipeline for opening a journal: `extract`, `run_prompt_1/2/3`, `run_invitations`, `new_journal`, `open_journal`.
-5. Moments: `current_moment`, `start_moment`, `set_reflection`, `can_close`, `move_focus`, `deepen`; chat: `build_chat_prompt`, `queue_from_update`, `decide_queued`, `chat_turn`; close: `close_moment`, `_apply_*`, `reorder`.
-6. Saving, loading, Markdown: `save_journal`, `load_journal`, `list_journals`, `save_notes`, `cards_markdown`, `moments_markdown`.
+3. Helpers: parsing and matching; the move rule (`is_vague`, `plain`, `has_label`, `is_drill`, `is_promise`, `norm_tag`, `_clean_move(s)`, `move_item_problems`, `op_problems`, `move_key`, `repeated_moves`, `move_problems`, `assign_ranks`, `order_cluster_moves`, `move_by_id`, `cluster_by_name`, `next_move`, `card_move`, `done_clusters`); polygon geometry (`hops_from`, `neighbours`); embeddings and clustering (`move_text`, `aspect_text`, `bow_embed`, `center_unit`, `cluster_count`, `agglomerate`, `centroids`, the cycle code, `embed_all`, `cluster_by_embeddings`, `cluster_centroids`, `nearest_cluster`, `order_clusters`).
+4. The pipeline for opening a journal: `extract`, `run_prompt_1`, `run_prompt_moves` (+ `repair_moves`), `run_prompt_name` (+ `groups_text`, `_repair_groups`), `build_clusters`, `name_aspect_cluster`, `new_journal`, `open_journal`.
+5. Moments: `start_moment`, `reflected_cards`, `can_close`, `set_reflection`, `set_transfer`, the check (`check_move`, `set_reflection_prior`, `modify_move`), `look_closer` / `generate_more`, `move_focus`; chat: `build_chat_prompt`, `queue_from_update`, `decide_queued`, `chat_turn`; reframe: `reframe_problems`, `reframe_allowed`, `queue_reframe`, `propose_moment1_reframe`, `apply_reframe`; close: `close_moment`, `_apply_*`, `join_or_new`, `replaceable_vertex`, `name_new_clusters`, `cards_to_advance`, `advance_card`, `reorder`.
+6. Saving, loading, Markdown: `save_journal`, `load_journal`, `list_journals`, `journal_version`, `save_notes`, `cards_markdown`, `queued_markdown`, `moments_markdown`.
 7. Drawing (`draw_polygon`, polygon only).
 8. The CLI in `main()`, with `chat_loop()` for `--chat`.
 9. Mock data.
@@ -167,7 +188,7 @@ Layout of `value_search.py`, top to bottom:
 
 ## Setup and running
 
-Tested on Python 3.13 with Streamlit 1.65.
+Tested on Python 3.14 with Streamlit 1.65 and numpy 2.5.
 
 The virtual environment lives at `~/.venvs/dtr`, outside the project. This project sits in `~/Documents`, which syncs to iCloud, and iCloud offloads files inside a `.venv` there, which makes Python hang for minutes while it re-downloads them. Don't put a venv inside the project folder.
 
@@ -176,10 +197,10 @@ python3 -m venv ~/.venvs/dtr
 source ~/.venvs/dtr/bin/activate
 pip install -r requirements.txt
 cp env.example .env                # optional: default backend and model names
-ollama pull nomic-embed-text       # optional: lets the local backend order the polygon by embeddings
+ollama pull nomic-embed-text       # optional: lets the local backend cluster and order by embeddings
 ```
 
-**Website:** `streamlit run app.py`, then open http://localhost:8501. Pick Ollama, Claude, or Mock in the sidebar, and whether to order the polygon by embeddings or by the model. The sidebar lists every journal in `journals/` with its state; pick one to reopen it, or "Start something new". Researcher notes are in the sidebar too.
+**Website:** `streamlit run app.py`, then open http://localhost:8501. Pick Ollama, Claude, or Mock in the sidebar, and whether to group and order by embeddings or by the model. The sidebar lists every journal in `journals/` with its state; pick one to reopen it, or "Start something new". Journals made with v3 are listed but can't be opened here. Researcher notes are in the sidebar too.
 
 **Terminal:**
 
@@ -187,18 +208,18 @@ ollama pull nomic-embed-text       # optional: lets the local backend order the 
 python value_search.py                          # Claude (default model: claude-sonnet-5-5)
 python value_search.py --hidden-model claude-haiku-4-5-20251001   # cheaper hidden steps
 python value_search.py --backend local          # local model via an OpenAI-compatible server
-python value_search.py --backend mock --chat    # no model; then /reflect, /close, /focus, /keep, /deny, chat
-python value_search.py --journal bouldering --backend mock --chat   # reopen a journal
+python value_search.py --backend mock --chat    # no model; then /check, /reflect, /transfer, /look, /close, /focus, /keep, /deny, chat
+python value_search.py --journal <slug> --backend mock --chat   # reopen a journal
 python value_search.py --answer "I'm learning guitar and want faster fingerpicking" --no-open
 ```
 
-**Claude without an API key.** The `claude` backend runs each prompt through the `claude` command (Claude Code), which uses the subscription you're logged into. It strips `ANTHROPIC_API_KEY` from the command's environment so a stray key is never billed, and it runs with no tools, a minimal system prompt, and an empty temp folder as its working directory. **Use it only for testing by yourself.** Anthropic doesn't allow serving other people through a personal plan, so participants should use Ollama. The command has no embeddings endpoint, so this backend always uses the model's order.
+**Claude without an API key.** The `claude` backend runs each prompt through the `claude` command (Claude Code), which uses the subscription you're logged into. It strips `ANTHROPIC_API_KEY` from the command's environment so a stray key is never billed, and it runs with no tools, a minimal system prompt, and an empty temp folder as its working directory. **Use it only for testing by yourself.** Anthropic doesn't allow serving other people through a personal plan, so participants should use Ollama. The command has no embeddings endpoint, so this backend always uses the model's grouping and order, and every kept add becomes a new vertex.
 
 | Flag / env var | Meaning |
 |---|---|
 | `--backend` / `LLM_BACKEND` | `claude` (default), `local`, or `mock` |
 | `--model` / `CLAUDE_MODEL` or `LOCAL_MODEL` | Model for the participant-facing steps (and hidden steps unless `--hidden-model`) |
-| `--hidden-model` | Optional separate model for the structural steps and reordering |
+| `--hidden-model` | Optional separate model for EXTRACT, PROMPT 1 and the embeddings (and the eval's judge) |
 | `--embed-model` / `EMBED_MODEL` | Embedding model on the local server (default `nomic-embed-text`) |
 | `--order` / `ORDER_MODE` | `auto` (embeddings when the backend can embed, else the model), `embed`, or `model` |
 | `--answer` | Skip the interactive prompt |
@@ -208,17 +229,29 @@ python value_search.py --answer "I'm learning guitar and want faster fingerpicki
 | `--chat` | Keep going in the terminal |
 | `LOCAL_BASE_URL`, `LOCAL_API_KEY` | The local server's URL and key (if it needs one) |
 
-**Local models.** Start the server first (`ollama serve`, or LM Studio's local server). The chat model name must match what the server lists. `LocalBackend` sends `reasoning_effort="none"` to turn off Qwen3's thinking. If the embedding model isn't available, the backend prints a warning and the polygon uses the model's order.
+The rules' numbers (`JOIN_THRESHOLD`, `MISSES_TO_ADVANCE`, `REFRAME_COOLDOWN`, the cluster count) are module constants, on purpose; there is no env var for them.
+
+**Local models.** Start the server first (`ollama serve`, or LM Studio's local server). The chat model name must match what the server lists. `LocalBackend` sends `reasoning_effort="none"` to turn off Qwen3's thinking. If the embedding model isn't available, the backend prints a warning and PROMPT NAME groups and orders instead. The first real runs (qwen3:8b with nomic-embed-text, basketball / shooting) showed what the rules are for: the model filled a 20-move list by repeating one move nine times, put topic words ("space", "focus") in `targets`, returned no move with `targets: aspect` in two tries, named three groups alike, and handed back the done move itself as its "condition". Each was caught in code (named in the re-ask, repaired or dropped) and the run finished; the eval scored it honestly low. A stronger model should clear the re-ask; the warnings on stderr are where to look when it doesn't.
+
+**The eval** (never read by the app):
+
+```bash
+python evals/run_coverage.py --activity basketball --runs 3 --backend local
+python evals/run_coverage.py --activity basketball --journal journals/<slug>   # score an existing journal (v3 journals work)
+python evals/run_coverage.py --activity basketball --backend mock             # the script itself, with a string-overlap judge
+```
+
+See `evals/README.md` for what the numbers mean and how to add an activity.
 
 ---
 
 ## Testing and checking changes
 
-- **`pytest -q` runs 36 tests with no model**: helpers, `is_vague`, `plain`, the spread rules, the ordering (a ring comes back in ring order; 2-opt uncrosses a bad tour; centering and concreteness removal; the mixing rule keeps near-identical skills apart), the prompt-2 retry, and the lifecycle: open, reflections gating close, chat queues and never applies, keep/deny and focus-now, close applies kept changes and the reflections, the person's move wins, the two-slot limit and rollover, protected values, reload and listing.
-- **`--backend mock` runs the whole flow with no model.** `MOCK_REPLIES` is keyed by step; `values`, `invite`, `reorder`, `chat` and `close` are built from the prompt so they work as the value set changes. The mock chat picks a reply from what the person said ("teach" → a queued add; "resonat" → a queued star; "focus on" → a queued focus; "call it" → a queued rename; "once I'm good" → the pushback). The mock close stars any card whose reflection says liked/loved/resonat/more of, and moves the focus to the neighbour with the longest reflection when it's allowed to.
-- **The website can be driven headlessly** with Streamlit's `AppTest`: set the first sidebar radio to the mock, type into the text area, click Search, then use `chat_input`, the `Keep`/`Deny`/`Save reflection`/`Close moment N` buttons, and the sidebar radio of journals. The segmented control isn't scriptable; set `st.session_state["pending_focus"]` and run again to simulate a move.
-- **After any drawing change, open the image.** It's only the polygon now; check label collisions, rings, stars, and a long user word.
-- **To check prompt changes, read the filled-in prompts in `journal.json`** (`prompts`, `moments[*].prompt`). Watch for invitations drifting toward drills or carrying shape labels.
+- **`pytest -q` runs 93 tests with no model**: helpers, `is_vague`, `plain`, the tripwires, `move_problems` and the targets rule, `_clean_move`, ranks and within-cluster order, the clustering (planted groups come back, an outlier sits alone, centering, the ring and 2-opt cycle tests on centroids), PROMPT MOVES' retry and PROMPT NAME in both modes with a replay backend (incl. the 8–12 bound), the lifecycle on the mock (open, reflections gating close, the check gate, "Do it" swapping a modifying move in, the transfer wording reaching the close prompt, chat queues and never applies, keep/deny and focus-now, close applies kept changes and the reflections, the person's move wins, the two-vertex limit and rollover, replacement at 12, look closer and generation, the sticky pointer across moments, reload and listing, v3 journals flagged), the reframe (moment-1 proposal, keep, deny and cooldown, close-proposed, wording rules, no `to`), the join threshold and advance-on-two-misses, the eval on the mock (fresh run, v4 journal, v3 journal) and the ground-truth parser, `test_no_activity_leak`, and the page via AppTest.
+- **`--backend mock` runs the whole flow with no model.** `MOCK_REPLIES` is keyed by step (`extract`, `example`, `moves`, `name`, `more`, `modify`, `chat`, `close`, `reorder`); every reply is built from the prompt, so the mock knows no activity. The mock chat picks a reply from what the person said ("teach" → a queued add carrying a move; "resonat" → a queued star; "focus on" → a queued focus; "call it" → a queued rename; "once I'm good" → the pushback). The mock close stars any card whose reflection says liked/loved/resonat/more of, moves the focus to the neighbour with the longest reflection when it's allowed to, and proposes a reframe when a reflection says "work on X for now". The mock moves put the substitute about the aspect among the first three when the answer says "get better at", so the moment-1 reframe path runs.
+- **The website can be driven headlessly** with Streamlit's `AppTest`: set the first sidebar radio to the mock, type into the text area, click Search, then use `chat_input`, the `Keep`/`Deny`/`Save`/`Save reflection`/`Close moment N` buttons, and the sidebar radio of journals. Segmented controls aren't scriptable: set `st.session_state["pending_focus"]` (a cluster name) or `st.session_state["pending_check"]` (`(move id, answer)`) and run again.
+- **After any drawing change, open the image.** It's only the polygon; check label collisions, rings, stars, ✓, "comes after", and a long user word.
+- **To check prompt changes, read the filled-in prompts in `journal.json`** (`prompts`, `moments[*].prompt`, `checks[*].modify.prompt`). Watch for moves drifting toward drills or promises, or carrying labels; `evals/run_coverage.py` counts those per run.
 
 ---
 
@@ -227,42 +260,50 @@ python value_search.py --answer "I'm learning guitar and want faster fingerpicki
 | Term | Meaning in this code |
 |---|---|
 | journal | One person's history with one activity: the dict in `journal.json` |
-| moment | A stretch of real time: three cards, the person's reflections, and what changed at close |
-| cards | The three values a moment is about: the focus, then the two beside it |
+| move | One thing to try inside the activity: `when`, `try`, `why`, with hidden tags `kind`, `who`, `phase`, `op`, `targets`, `after`, `to`, `rank`, `state` |
+| op | The move's shape: `extend`, `condition`, `loosen`, `substitute`, `pair`, `name` (and `reframe` as a queued change) |
+| kind / who / phase | What the move asks (`do` / `notice` / `say` / `be`), whom it involves (`solo` / `one other` / `the group` / `the other side`), which part of the activity (the model's own phrases) |
+| targets | For `condition` / `loosen` / `pair` (and a `substitute` about the goal): the move it modifies, or the reserved id `aspect` |
+| cluster / value | A vertex: `name`, `inside`, `find`, `moves` (ids), `current` (the move its card shows), `later`, `user_name` |
+| current (pointer) | The move a cluster's card shows; moved only by a "Do it" swap or the advance rule |
+| moment | A stretch of real time: three cards (`cards`, `card_moves`), checks, transfer answers, reflections, and what changed at close |
+| check | "Have you thought of this before?": `new` / `known` / `done` per move, in `j["checks"]`; `reflection_prior` for done |
+| transfer | Per card per moment: did a moment come up to try it? (the yes/no above the reflection box, worded by `kind`) |
 | reflection | What the person wrote on a card after trying it; three recommended, two allowed |
-| close | The one call that reads the reflections and the kept queue; the only time slots change |
-| queued change | Something chat proposed for the polygon: `star`, `add`, `rename`, `focus`; pending → kept/denied → applied/rolled |
-| slot change | A value replaced or appended; at most two per moment |
-| value | `name`, `description`, `relation`, `level` (1–5), `inside`; plus `invitations`, `find`, `near`, `more`, `user_name` |
-| level / band | How concrete a value is; `low` (1–2), `mid` (3), `high` (4–5); the spread is 2–3 / 6–8 / 1–2 |
-| inside | What the person attends to while the value is in play; what gets embedded |
-| invitation / kind | A plain sentence to try next time; its internal shape (inversion, constraint, attention, stance) |
-| find / near | "People who've done this for years often say…" (a proleptic reason) / how a neighbour sits beside the focus |
-| focus / current vertex | The value at the top of the polygon; the person moves it, or the model suggests at close |
-| explored / starred | Values that have been on a card (ring) / that resonated (★) |
+| look closer | The cluster's next move under the focus card (`looked`); generated only when the cluster is exhausted |
+| close | The one reading call (reflections, transfer, checks, kept queue); the only time vertices change |
+| queued change | Something proposed for the polygon: `star`, `add` (a move), `rename`, `focus`, `reframe`; pending → kept/denied → applied/rolled |
+| vertex change | A cluster added or replaced; at most two per moment (`MAX_SLOT_CHANGES`); a join and an advance are not vertex changes |
+| reframe | A queued change on the goal: "work on {to} for now"; kept → `aspect` changes, the old goal's cluster "comes after" |
+| focus / current vertex | The cluster at the top of the polygon; the person moves it, or the model suggests at close |
+| explored / starred / done | Clusters that have been on a card (ring) / that resonated (★) / that hold a move the person already does (✓) |
+| aspect / aspect_cluster / aspect_history | The current goal, its nearest cluster (protected), and every goal the person has had |
 | order_model / order_embed / order_mode | The two orderings and which is in use |
 
 ---
 
 ## Known limitations
 
-- **The ordering is only as good as the embeddings and the `inside` sentences.** `nomic-embed-text` is decent; the mock's bag of words is not meant to be. Whether shooting really lands near bodily awareness is something to eyeball on real runs.
-- **Invitations can drift toward drills** with smaller models; the only real check is reading them.
+- **The clustering is only as good as the embeddings and the when/try text.** `nomic-embed-text` is decent; the mock's bag of words is not meant to be (its cluster names are single words). Whether the clusters read as values is something to eyeball on real runs.
+- **`JOIN_THRESHOLD` and `k` are guesses.** 0.5 and `round(n / 2.5)` until real embeddings say otherwise; a `--vertices` flag would be cheap.
+- **A check is final once given.** A mis-tap costs data only, except "Do it", which also runs MODIFY.
+- **The `claude` backend can't embed**, so it groups and orders by the model and every kept add becomes a new vertex.
+- **Moves can drift toward drills or promises** with smaller models; the tripwires catch the obvious forms, the eval counts them, and the only real check is reading.
 - **The polygon is a PNG**, and focus moves go through the menu bar rather than the picture.
-- **The far-side question fires once per journal**, which may be too rare over many weeks.
-- **Rolled-over slot changes aren't announced at keep time.** If three adds are kept in one moment, the third quietly waits for the next.
-- **No evaluation yet.** The journals are the data; nothing reads them back for a verdict.
+- **The far-side question fires once per journal**; the reframe cadence (moment 1, then at close on drift, three moments after a deny) is a first guess.
+- **Rolled-over changes aren't announced at keep time**; they show again under the cards in the next moment.
+- **The eval's judge is the same model family as the app**, so it can agree with itself; the hand-check column is the control. Ground truth exists for one activity, so the generalization claim is untested. The model judge reads its verdict from the front of the reply (a "none" that then names a near miss is a none; the earliest id named wins); a situated reply with no verdict is counted as unjudged and left out of the rate; the transfer rate is n/a for a v3 journal; `m["shown"]` includes the fold's two moves, so v3 and v4 journals are scored on one definition of "shown".
 
 ---
 
 ## Roadmap
 
-1. **Run real journals.** Basketball (the original case) and two others, on Ollama, over a few weeks each. Read the invitations against spec v3 §9; keep notes in `notes.md`.
-2. **Grounding by search.** For a value on a card, find first-person accounts of people who found more in the activity than their first goal, and let "what people find there" quote them instead of guessing. The journals will show which values people actually explore, so the search can start there.
-3. **A clickable SVG polygon** to replace the PNG and the menu bar.
-4. **Fine-tuning data.** Turn journals (invitations → reflections → close; chat → queued → kept/denied) into multi-turn examples. Kept changes and starred values are cheap labels.
-5. **Evaluation.** Before and after a few moments, ask the person what they value in the activity and count the distinct values they name; compare the embedding order to a human ordering.
-6. **Cleanups.** Split `value_search.py` into modules (`prompts.py`, `backends.py`, `pipeline.py`, `moments.py`, `draw.py`, `mock.py`); it is about 1,900 lines now.
+1. **Run real journals.** Basketball (the eval activity, not the design target) and two more, one solo and one group, far from sport, each with a ground truth collected with `evals/interview.md`; read the cards against the move rule; keep notes in `notes.md`.
+2. **Tune the numbers on real embeddings:** `JOIN_THRESHOLD`, `k`, the reframe cadence.
+3. **Grounding by search.** For a cluster on a card, find first-person accounts of people who found more in the activity than their first goal, and let `find` quote them instead of guessing.
+4. **A clickable SVG polygon** to replace the PNG and the menu bar.
+5. **Fine-tuning data.** Each card now pairs a move with a check state, a transfer flag and a reflection; chat turns pair a proposal with keep/deny. Turn journals into multi-turn examples.
+6. **Cleanups.** Split `value_search.py` into modules (`prompts.py`, `backends.py`, `moves.py`, `pipeline.py`, `moments.py`, `draw.py`, `mock.py`); it is about 3,400 lines now.
 
 ---
 

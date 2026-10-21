@@ -1,5 +1,6 @@
 openai             # only used as a client for a local OpenAI-compatible server (Ollama / LM Studio): chat + embeddings
-matplotlib         # draws the polygon (numpy comes with it; the ordering code uses it)
+numpy              # clustering (agglomerative, centroids), the polygon order, the eval's cosines
+matplotlib         # draws the polygon
 python-dotenv      # optional: read settings from .env
 rich               # optional: pretty Markdown in the terminal
 streamlit>=1.45    # the website (app.py); needs st.segmented_control and st.popover(icon=...)
