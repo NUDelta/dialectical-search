@@ -44,3 +44,14 @@ The judge is the hidden model, which is the same model family as the app, so it 
 3. Run the script. Don't touch the prompts in response to one activity's score (spec §10, rule 5); if a *shape* is missing, add it in general terms, and re-run every activity.
 
 The generalization claim needs at least three files — one group activity, one solo, one far from sport — and coverage that holds across them. Basketball alone shows only that the prompt fits basketball.
+
+## The goal-state eval (v5, 10/26)
+
+`run_goal_state.py` scores the **first moment** against a "Goal state" block in the activity's ground-truth file: the opening answer, the short answers, and, per expected thing to try, the keywords that count as a hit on a card (title, name, when, try, steps). It reports hits on the three cards and on the whole polygon, per run and overall. Basketball's goal state is Travis's own: screens, boxing out, cuts.
+
+```bash
+python evals/run_goal_state.py --activity basketball --runs 4 --backend claude
+python evals/run_goal_state.py --activity basketball --backend mock      # the script itself
+```
+
+10/26, claude-sonnet-5-5, 4 runs: before PROMPT FIRST was its own call, 2/12 on the cards (box out 2, screen 0, cut 0), 10/12 on the polygon; after, 7/12 (screen 3, box out 2, cut 2), 11/12 on the polygon, every run with at least one.

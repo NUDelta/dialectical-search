@@ -91,7 +91,7 @@ REFLECTIONS_MINIMUM = 2
 MAX_SLOT_CHANGES = 2
 # PROMPT MOVES asks for this many moves, this many of them about the aspect itself.
 MOVES_RANGE = (20, 30)
-ASPECT_TARGETS = (3, 5)
+ASPECT_TARGETS = (3, 6)   # v5: 3-6 (v4: 3-5), since there are now more things they already do to modify
 # Clustering: k = clamp(round(n / CLUSTER_DIVISOR), *CLUSTERS_RANGE); a cluster may be a single move.
 CLUSTERS_RANGE = (8, 12)
 CLUSTER_DIVISOR = 2.5
@@ -115,8 +115,27 @@ MODIFY_OPS = ("condition", "loosen", "pair")            # what PROMPT MODIFY may
 MORE_OPS = ("extend", "substitute", "name")             # what "look closer" generation may use
 CHAT_OPS = ("extend", "substitute")                     # what a chat (or close) add may use
 STATES = ("unchecked", "new", "known", "done")
-# The three answers to "Have you thought of this before?" (spec v4 §3), as the page words them.
-CHECK_LABELS = {"new": "Haven't", "known": "Have, but don't really do it", "done": "Do it"}
+# The check (spec v4 §3), in Travis's v5 wording. Same three states as v4; the page shows them in this order.
+CHECK_QUESTION = "Have you thought about this before?"
+CHECK_LABELS = {"done": "Yes, I have, and I actively engage in this part of the activity.",
+                "known": "Yes, I have, but I don't engage in it actively.",
+                "new": "No, I haven't thought about it at all."}
+# v5: the person read (PROMPT PERSON). At most this many short follow-up questions, each at most this many words.
+MAX_PERSON_QUESTIONS = 2
+# v5: one value per moment. The polygon's values are hidden from the person; a moment shows three specific things
+# to try from one value, written up at moment time (PROMPT EXPAND). PER_VALUE is the default for new journals;
+# v4 journals (and the tests that exercise v4's neighbour moment) use the v4 moment.
+PER_VALUE = True
+VALUE_MOVES = (3, 4)                                     # specifics per value asked of PROMPT MOVES (VALUES)
+VALUE_MOVES_RANGE = (24, 48)                             # 8-12 values x 3-4 specifics
+CARD_STEPS = (3, 5)
+CARD_LINES_MAX = 4
+SCENE_LINES = (3, 6)                                     # v5: "Imagine you're ..." plus 2-5 lines of who is where
+WHEN_MIN_WORDS = 8                                       # v5: a move's situation is a moment, not a category ("On defense")
+PERSON_QUESTION_WORDS = 18
+PERSON_ID = re.compile(r"p\d+")
+FOR_THEM = ("gap", "already", "goal", "other")           # v5: what a value is for this person (a tag on each of its moves)
+FOR_WHOM = ("self", "other")                              # v5: whose next moment a move mostly changes                         # ids of the things the person said they already do (p1, p2, ...)
 # The transfer question above the reflection box, worded by the move's kind (spec v4 §3).
 TRANSFER_QUESTIONS = {
     "do": "Did a moment come up where you could try this?",
@@ -161,6 +180,33 @@ Keep their meaning; only adjust wording so it fits the sentence. If they did not
 Return only JSON, nothing else: {"activity": "...", "aspect": "..."}"""
 
 
+# -----------------------------------------------------------------------------
+# PROMPT PERSON (v5): what an experienced friend finds out first. New text, Claude's wording.
+# -----------------------------------------------------------------------------
+PROMPT_PERSON = """Someone getting into {activity} was asked: "{question}"
+Their answer:
+\"\"\"{answer}\"\"\"
+{qa}
+You have done {activity} for years. Before you suggest anything, you want to know where they are, the way a friend who does it would size someone up from a sentence or two. From their words (and nothing you'd have to invent):
+- "level": how far along they seem, as a short guess ("brand new", "played as a kid, back for a few weeks"). Make a modest guess: someone who only talks about {aspect} is usually new, but don't decide more than their words support.
+- "evidence": the words of theirs that point there.
+- "does": the things they already do or know in {activity}, each as a short phrase in their words where you can: what they said, or what their words clearly imply (if they say they're bad at {aspect}, they still take part through {aspect}). Not things you'd guess they might do, and not things they want or hope for: wanting something to happen is not doing anything.
+- "defaults": the parts of {activity} that anyone taking part the way they do literally has to do whether they think about it or not, because the activity forces them (the turn comes to you; someone has to be dealt with; the thing in front of you has to be started). Someone this new does these, badly or well, without seeing them as choices. Two or three short phrases, only what is truly forced: not things a beginner could easily be standing around not doing.
+- "idle": the kind of moment in {activity}, done the way they do it, when nothing is required of them and, from what they've said, they most likely stand and wait, watch, or carry on with the one thing they named. Give the biggest one first, as "when ...", described from where they stand and as broadly as is honest: one description that covers every time it happens, however {activity} divides those times up (a coach's chart may split it into several parts; to them it is all "nothing for me to do right now"). Add a second only if it is a genuinely different kind of moment. This is usually where the biggest gap is: a part of {activity} that experienced people are busy in and they haven't noticed is there.
+- "context": how, where and with whom they do it, if they said; otherwise "".
+- "enough": true if this is enough to know what to tell them first. false only if one or two facts would change your suggestions a lot: usually how long and how often they've done it, the setting and who they do it with, or what else they already do besides {aspect}.
+- "questions": only when "enough" is false: one or two short questions about exactly those facts, each under 15 words and answerable in a few words. Never ask about technique, what they want, or anything their answer already says. Otherwise [].
+
+Return only JSON, nothing else:
+{"level": "...", "evidence": "...", "does": ["..."], "defaults": ["..."], "idle": ["when ..."], "context": "...", "enough": true, "questions": []}"""
+
+PROMPT_PERSON_QA = """
+They also answered:
+{pairs}
+That's all you'll get from them: set "enough" to true and "questions" to [].
+"""
+
+
 PROMPT_1_EXAMPLE = (
     "Think of an example of a greater good in the activity of {activity} that might be ignored "
     "when one focuses too hard on only improving at the one aspect of {aspect} within {activity}. "
@@ -183,6 +229,9 @@ For the 10-12 values, I want one brief sentence describing that value and anothe
 # -----------------------------------------------------------------------------
 PROMPT_MOVES = """You have done {activity} for years. You're watching someone who has just started and who, right now, cares only about {aspect}. In their own words: \"\"\"{answer}\"\"\"
 
+What you can tell about them so far:
+{person}
+
 Over the next few times they do it, you'd tell them things to try: not things to practise on their own, but things to do inside {activity} as it's actually done, when a particular situation comes up.
 
 First, list the parts {activity} divides into, the way people who do it would divide it (3-6 short phrases).
@@ -194,20 +243,22 @@ Then list 20-30 things you'd tell them to try. For each: the situation it applie
 - how people who do this treat each other, and what makes someone good to do it with;
 - 3-5 that are about {aspect} itself, done differently.
 
-Then say which three you'd say first, and for any that only makes sense after another, say which."""
+Then say which three you'd say first. Pick them the way a friend who has done {activity} for years picks for this person, from what they already do and how new they are: the three that would open up the most of {activity} for them right now. That means a part of {activity} where, right now, they'd have nothing to do or nothing to look at; a situation that comes up often; something that makes sense to them from one short explanation; and something they could do the first time the situation comes up, without first getting better at anything. Build on what they already do: add one new decision or one new thing to look at to something they already do. If something needs them to read a complicated situation they can't read yet, it's too far for now; pick the simpler thing that leads toward it. Don't pick something they already do, and don't make the first three about {aspect} itself, or about getting what they want {aspect} for: a quicker route to their goal keeps them looking at {activity} the way they already do. Pick things that give them something to do, or something to look at, in a part of {activity} their goal doesn't point them at.
+
+For any that only makes sense after another, say which."""
 
 PROMPT_MOVES_FORMAT = """
 
 Output format (my code reads your reply, so follow it exactly): return only one JSON object and no other text.
 {"phases": ["3-6 short phrases: the parts {activity} divides into"],
- "moves": [{"id": "m01", "when": "the situation it applies in, in the words people who do {activity} use; one clause", "try": "the thing to try; one or two sentences someone might say out loud", "why": "the reason an experienced person would give, in the activity's own terms; one or two sentences", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "phase": "one of the phases above", "op": "extend|substitute|name, or condition|loosen for a move about {aspect} itself", "targets": "only on a move about {aspect} itself, and then exactly the word aspect; never a topic or a skill; leave it out of every other move", "after": "optional: the id of a move this one only makes sense after", "to": "only for a substitute about {aspect} itself: 2-4 words naming what they'd work on for now"}],
+ "moves": [{"id": "m01", "when": "the situation it applies in, in the words people who do {activity} use; one clause", "try": "the thing to try, in plain words: one sentence, or 2-3 short steps on separate lines (1. ... 2. ...) they could remember in the middle of {activity}", "why": "what's going on in {activity} that makes this work (what the others do, what changes), in one or two short sentences, the way an experienced person would explain it", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "phase": "one of the phases above", "op": "extend|substitute|name, or condition|loosen for a move about something they already do", "targets": "only on a move about something they already do: exactly the word aspect (for {aspect}) or that thing's id (p1, p2, ...); never a topic or a skill; leave it out of every other move", "after": "optional: the id of a move this one only makes sense after", "to": "only for a substitute about {aspect} itself: 2-4 words naming what they'd work on for now"}],
  "first": ["the three ids you'd say first"]}
 
 The tags are for my code, never for them:
 - "kind": do (something to do), notice (something to see or hear), say (something to say, or a word of the practice), be (how to carry yourself, how to treat the others).
 - "who": whom the move involves: solo, one other, the group, or the other side.
 - "op": extend (something to try in a part of {activity} they aren't looking at); substitute (less of this, more of that, where they'd normally do the first); name (a word people who do this use, and what it means); condition (a when attached to something they already do); loosen (a rule they over-apply, relaxed: "you don't have to ... unless ...").
-- The only thing we know they already do is {aspect}, so a condition or a loosen is always about {aspect} itself and carries "targets": "aspect"; other do-it-differently advice is a substitute (with "targets": "aspect" when it is about {aspect} itself, otherwise without targets) or an extend. 3-5 moves carry "targets": "aspect" in all.
+- What we know they already do is {aspect} and the things listed with ids above ({known_ids}), including what {activity} forces on them. A condition or a loosen is always about one of those and carries "targets": "aspect" or that id; other do-it-differently advice is a substitute (with "targets": "aspect" when it is about {aspect} itself, otherwise without targets) or an extend. 3-5 moves carry targets in all.
 - 20-30 moves, each a different thing to try (never the same "try" twice). "first" names three ids from the list. "after" only points at ids in the list, never in a circle.
 
 Each move is done inside {activity} as they actually do it, without pausing it, not in a practice set apart from it. No counts, no reps, no sets, no "practise this", and nothing that is finished once it's done. The "why" says what happens in {activity} when you do or don't do the move; it never promises anything about {aspect} or about getting better, and it never sells the move. Nothing that would read the same for any other activity, and no catch-alls ("have fun", "enjoy the moment").
@@ -217,6 +268,101 @@ If {activity} is done alone, "who": "solo" is normal and the rule still holds: t
 Two examples of the shape, from other activities (the shape only; the content for {activity} is yours):
 - {example_solo}: when "You reach the passage you always stumble on", try "Keep going at the same speed and let the wrong notes happen; don't stop to fix them.", why "Stopping teaches your hands that the passage is a place to stop. Players who perform learn to arrive on the other side of it."
 - {example_group}: when "You can't hear your own voice in the chord", try "Sing a touch quieter and listen for the person beside you instead.", why "A choir tunes to its neighbours, not to itself; the moment you can hear yourself is usually the moment you've stopped blending.\""""
+
+PROMPT_MOVES_VALUES = """You have done {activity} for years. You're watching someone who has just started and who, right now, cares only about {aspect}. In their own words: \"\"\"{answer}\"\"\"
+
+What you can tell about them so far:
+{person}
+
+Over the next few weeks you'll give them things to try: not things to practise on their own, but things to do inside {activity} as it's actually done, when a particular situation comes up.
+
+First, list the parts {activity} divides into, the way people who do it would divide it (3-6 short phrases).
+
+Then list 8-12 values of {activity}: the broad things people who have done it for years care about in it (one of them is {aspect} itself). Name each one the way a friend would point out a part of {activity} to this person: by the kind of moment it happens in, or by what people who do it call that part. Make sure the things experienced people are busy with in the moment listed above where they have nothing to do are in the list, under whichever values they belong to: the big, plain ones, and, where they do {activity} with others, the ones done for someone else (making room, blocking, setting something up, backing someone up) as well as the ones that get them the next turn, because doing something for someone else is the part of {activity} a beginner can't see from inside their own goal. Under each value, give exactly 3 specific things to try that make that value happen: the big, plain ones that come up in nearly every session and that a friend would tell a beginner in their first weeks, not refinements, special cases or rules. Each one is one concrete action in one concrete situation that comes up again and again when they do {activity} the way they do it: not the name of a technique, but that technique in a particular moment, the way a friend who has done {activity} for years would say it to them. In a choir, "stagger your breathing" is a name; "in the long phrase before the chorus, when the singer beside you breathes, hold on and take your breath a beat after them" is a thing to try. The situation says where they are, where the others (or the things that matter, if they do it alone) are, and what just happened, so they would recognise it the instant it comes up. A general principle ("stay aware", "move more", "communicate", "keep it moving") is a value, not a thing to try; a bare technique is a name, not a thing to try; under each value, give the actions in their moments. For each: the everyday name for the action, if people who do {activity} have one that a beginner hears in their first weeks (so they can think about it and talk about it with others who do it; most things have no name, and then the name is empty), a short title that says the action and its moment in plain words, the situation, the thing to try, and the reason people who've done this a long time actually give, in the words they use. Plain words throughout: if explaining a thing to try would need more than one word of {activity}'s own vocabulary, it's too far for now; pick the simpler thing. Include among them:
+- things in parts of {activity} they aren't looking at yet, above all in the moments where they have nothing to do;
+- things they already do that you'd have them do differently: add a condition, relax a rule they over-apply, do less of one thing and more of another;
+- how people who do this treat each other, and what makes someone good to do it with.
+
+Then say which three things you'd say first. Pick them the way a friend who has done {activity} for years picks for this person, from what they already do and how new they are: the three that would open up the most of {activity} for them right now. That means the three things for the moment where they have nothing to do, wherever in the list you filed them (they need not share a value); otherwise, a part of {activity} where, right now, they'd have nothing to do or nothing to look at; a situation that comes up often; for these first three, things to do rather than things to notice, each with a moment that announces itself (something just happened, so they know it's now) rather than a state to keep up all the time; each a definite action on a definite person, thing or spot (stand here, turn your back to them, step in front of him) rather than "go toward" or "move to"; the thing that makes them a participant in what happens next rather than the thing that only gets them out of its way; where others are involved, at least one of the three done for someone else; none from a value that is their goal or a part they already take part in; something that makes sense to them from one short explanation; and something they could do the first time the situation comes up, without first getting better at anything. Build on what they already do: add one new decision or one new thing to look at to something they already do. If something needs them to read a complicated situation they can't read yet, it's too far for now; pick the simpler thing that leads toward it. Don't pick something they already do, and don't make the first three about {aspect} itself, or about getting what they want {aspect} for: a quicker route to their goal keeps them looking at {activity} the way they already do. Pick things that give them something to do, or something to look at, in a part of {activity} their goal doesn't point them at.
+
+For any that only makes sense after another, say which."""
+
+PROMPT_MOVES_VALUES_FORMAT = """
+
+Output format (my code reads your reply, so follow it exactly): return only one JSON object and no other text.
+{"phases": ["3-6 short phrases: the parts {activity} divides into"],
+ "values": [{"name": "2-5 words: the value, named by its moment or by what people who do {activity} call that part", "for_them": "goal if its things are mostly ways to get {aspect} itself; already if they already take part in it (something they named, or something {activity} forces on anyone doing it their way); gap if it is a part of {activity} where, right now, they have nothing to do or nothing to look at; else other", "moves": [{"id": "m01", "term": "the everyday name for this action, if a beginner would hear one in their first weeks (one or two words); otherwise ''", "title": "the action and its moment in plain words, 4-9 words: the shape 'Do X when Y'", "when": "the concrete situation: where they are, where the others are, what just happened; one or two sentences they'd recognise the instant it comes up", "try": "the thing to try, in plain words: one sentence, or 2-3 short steps on separate lines (1. ... 2. ...) they could remember in the middle of {activity}", "why": "what's going on in {activity} that makes this work (what the others do, what changes), in one or two short sentences, the way an experienced person would explain it", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "for_whom": "self if what it mostly changes is what they themselves get next; other if it mostly changes what someone else can do", "phase": "one of the phases above", "op": "extend|substitute|name, or condition|loosen for a move about something they already do", "targets": "only on a move about something they already do: exactly the word aspect (for {aspect}) or that thing's id (p1, p2, ...); never a topic or a skill; leave it out of every other move", "after": "optional: the id of a move this one only makes sense after", "to": "only for a substitute about {aspect} itself: 2-4 words naming what they'd work on for now"}]}],
+ "first": ["the three ids you'd say first"]}
+
+The tags are for my code, never for them:
+- "kind": do (something to do), notice (something to see or hear), say (something to say, or a word of the practice), be (how to carry yourself, how to treat the others).
+- "who": whom the move involves: solo, one other, the group, or the other side. "for_whom": whose next moment it mostly changes, theirs (self) or someone else's (other).
+- "op": extend (something to try in a part of {activity} they aren't looking at); substitute (less of this, more of that, where they'd normally do the first); name (a word people who do this use, and what it means); condition (a when attached to something they already do); loosen (a rule they over-apply, relaxed: "you don't have to ... unless ...").
+- What we know they already do is {aspect} and the things listed with ids above ({known_ids}). A condition or a loosen is always about one of those and carries "targets": "aspect" or that id; other do-it-differently advice is a substitute (with "targets": "aspect" when it is about {aspect} itself, otherwise without targets) or an extend. 3-5 moves carry targets in all.
+- 8-12 values, each with exactly 3 moves; ids are unique across all values (m01, m02, ... in order). Each move a different thing to try (never the same "try" twice). "first" names three ids from anywhere in the list. "after" only points at ids in the list, never in a circle.
+
+Each move is done inside {activity} as they actually do it, without pausing it, not in a practice set apart from it. No counts, no reps, no sets, no "practise this", and nothing that is finished once it's done. The "why" says what happens in {activity} when you do or don't do the move; it never promises anything about {aspect} or about getting better, and it never sells the move. Nothing that would read the same for any other activity, and no catch-alls ("have fun", "enjoy the moment").
+
+If {activity} is done alone, "who": "solo" is normal and the rule still holds: the move happens inside a real session of it, not in an exercise with reps. If {activity} is itself a kind of practice, the session is the activity, and the move is something to do inside a session when a situation comes up.
+
+Two examples of the shape, from other activities (the shape only; the content for {activity} is yours):
+- {example_solo}: title "Play through the passage you always stop at", when "You reach the passage you always stumble on", try "Keep going at the same speed and let the wrong notes happen; don't stop to fix them.", why "Stopping teaches your hands that the passage is a place to stop. Players who perform learn to arrive on the other side of it."
+- {example_group}: title "Sing quieter when you can't hear yourself", when "You can't hear your own voice in the chord", try "Sing a touch quieter and listen for the person beside you instead.", why "A choir tunes to its neighbours, not to itself; the moment you can hear yourself is usually the moment you've stopped blending.\""""
+
+# -----------------------------------------------------------------------------
+# PROMPT FIRST (v5, 10/26): the first moment's three, as its own call. The criteria are the ones Travis's friend gave for
+# why one suggestion beats another for a beginner (easy to do, easy to explain, opens a whole new way of taking part,
+# explorable alone), ranked. A pick buried at the end of PROMPT MOVES VALUES came out bland (an eval showed it).
+# -----------------------------------------------------------------------------
+PROMPT_FIRST = """You have done {activity} for years. A friend who's newer to it told you: \"\"\"{answer}\"\"\"
+
+What you can tell about them:
+{person}
+
+You've listed the things you'd tell them to try over the coming weeks, each with the value of {activity} it belongs to:
+{listing}
+
+Pick the three to give them first, the way a friend who knows {activity} well picks for this person. In order of importance:
+1. They are for the moment where they have nothing to do (listed above): the moment that comes up most and that they haven't noticed is a part of {activity} at all.
+2. Each one gives them a new job in that moment, every time it comes up: something they do, with a definite action (stand here, turn your back to them, step in front of him), in a moment that announces itself. Not getting out of the way, not waiting better, not something they already do or {activity} makes them do anyway.
+3. Together the three open up different sides of that moment (what they can do for someone else, what they can do against someone, what they can do with the thing itself), not three versions of one idea. Where they do {activity} with others (partners, a group, people on their side), at least one is done for someone else: that is the part of {activity} a beginner can't see from inside their own goal. Where they do it alone, or only against an opponent, don't reach for company; the three are about the thing itself.
+4. Easy to do the first time it comes up, without first getting better at anything, and easy to explain why it works in one short explanation at their level. If one needs them to read something they can't read yet, pick the simpler thing that leads toward it.
+5. None is their goal, {aspect}, or a quicker route to it.
+
+Prefer the plain, named thing people have told beginners for years over a clever refinement."""
+
+PROMPT_FIRST_FORMAT = """
+
+Output format: return only JSON, no other text.
+{"first": ["three ids from the list, best first"], "why": "two or three sentences on why these three, for this person, now"}"""
+
+
+# -----------------------------------------------------------------------------
+# PROMPT EXPAND (v5): the three cards of a moment, written up the way the 10/24 ChatGPT reply was. New text.
+# -----------------------------------------------------------------------------
+PROMPT_EXPAND = """You have done {activity} for years, and you're helping a friend who's newer to it (they started out wanting to get better at {aspect}{aspect_note}).{person_note}
+{history}
+This week you're giving them these things to try:
+{items}
+
+Write each one up the way you'd explain it to a friend so they could do it the next time they do {activity} without asking you anything: plain words, short sentences, one idea per line. Everyday words for everything; the only word of {activity}'s own vocabulary on a card is the one its action is called, if it has one, and it is explained once in one sentence. No second one.
+- "title": what to do and when, as a short instruction in plain words (under 10 words).
+- "builds_on": one sentence to them, starting with "You", naming something they already do or said (or wrote last time) that this builds on.
+- "scene": set up one specific moment, the way you'd draw it for them: start with "Imagine you're" and the way they actually do {activity}, then 3-5 short lines saying exactly where they are, what's around them (where each other person is, or, if they do it alone, what's in front of them and where they are in it), and what just happened. Refer to other people by their role in that moment (the one who has it right now; the one you're up against; the person beside you; the one across from you), never by an invented name.
+- "normally": one sentence on what someone at their level would normally do in that moment ("Normally, you might ...").
+- "steps": what to do in that scene, 3-5 short numbered steps that refer to the people (by role), things and places in it, each something they could remember in the middle of {activity}.
+- "called": if the action has an everyday name in {activity} (the one given above, when there is one), one sentence that gives it and says what it is in plain words: "This is called a X: ..." Otherwise "". Never more than one name, and no other special words anywhere on the card.
+- "enough": one sentence on what doesn't have to go right for the try to count ("You don't need to ... for this to be useful."). It's about trying it, not succeeding.
+- "why": why it works in that scene: what's going on (what the others do, or what the material, the body or the instrument does) and what changes when they do this, 2-4 short lines, so they could work it out for themselves.
+- "key": one sentence naming the single thing that's different about this, compared with what they'd normally do (it will be shown in bold).
+- "experiment": 2-3 other moments to try the same thing in, or one thing to change about it, each a line ("Try it when ..."), so they can see which moments it works in and start to recognise new ones; then one line saying what to watch for across them.
+- "watch": one line on when not to, or the one thing that commonly goes wrong; or "".
+Don't name the value or theme these belong to. Don't tell them what they'll feel, enjoy or value, and don't promise they'll get better: explain what to do and how {activity} works, and let them find out what it's like. No counts, no reps, nothing to finish."""
+
+PROMPT_EXPAND_FORMAT = """
+
+Output format: return only JSON, no other text.
+{"cards": [{"id": "the id given above", "title": "...", "builds_on": "...", "scene": ["Imagine you're ...", "..."], "normally": "Normally, you might ...", "steps": ["..."], "called": "This is called a ...: ..." or "", "enough": "You don't need to ...", "why": ["..."], "key": "...", "experiment": ["Try it when ...", "..."], "watch": "..."}]}"""
 
 PROMPT_MOVES_RETRY_NOTE = """
 
@@ -305,9 +451,9 @@ Don't describe the polygon or where they are on it, and don't list things to try
 # with experience of it. "find" is written as a provisional reason, per cluster.
 
 # A single move as JSON, for the one-move prompts (MODIFY, MORE). The ops slot differs per prompt.
-MOVE_JSON = """{"when": "the situation it applies in, in the words people who do {activity} use; one clause", "try": "the thing to try; one or two sentences someone might say out loud", "why": "the reason an experienced person would give, in the activity's own terms; one or two sentences", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "phase": "one of: {phases}", "op": "{ops}"}"""
+MOVE_JSON = """{"when": "the situation it applies in, in the words people who do {activity} use; one clause", "try": "the thing to try, in plain words: one sentence, or 2-3 short steps on separate lines (1. ... 2. ...)", "why": "what's going on in {activity} that makes this work (what the others do, what changes), in one or two short sentences, the way an experienced person would explain it", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "phase": "one of: {phases}", "op": "{ops}"}"""
 
-PROMPT_MODIFY = """Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) was shown this, and said they already do it:
+PROMPT_MODIFY = """{person_lead}Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) was shown this, and said they already do it:
   when: {when}
   try: {try}
   why: {why}
@@ -327,7 +473,7 @@ Output format: return only one JSON object and no other text.
 {move_json}"""
 
 
-PROMPT_MORE = """Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) wants to look closer at one part of their polygon of values: {value}. {inside}
+PROMPT_MORE = """Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) wants to look closer at one part of their polygon of values: {value}. {inside}{person_note}
 They have already seen these things to try there: {others}
 
 You have done {activity} for years. Give them one more thing to try in this part, in the same shape: the situation it applies in, the thing to try, and the reason people who've done this a long time give, in their words. It may be something in a corner of {activity} they aren't looking at (extend), less of one thing and more of another where they'd normally do the first (substitute), or a word people who do this use and what it means (name). It is done inside {activity} as it's actually done, with no count and nothing to finish; the reason says what happens and promises nothing about {aspect}. Don't repeat what they've seen."""
@@ -336,7 +482,7 @@ PROMPT_MORE_FORMAT = PROMPT_MODIFY_FORMAT
 
 
 PROMPT_CHAT = """You are the facilitator in an ongoing conversation with someone who is getting into {activity}. They started out wanting to get better at {aspect}.{aspect_note} In their own words:
-\"\"\"{answer}\"\"\"
+\"\"\"{answer}\"\"\"{person_note}
 
 They have a polygon of values that {activity} offers; neighbours on it are the most similar values, and each value shows one thing to try inside {activity} (a situation, a thing to try, and the reason people who do this give). Their focus right now is {current}. They work in moments: a moment opens with three cards (the focus and its two neighbours), they go and do the activity, come back, write a reflection on each, and close the moment; only then does the polygon change.
 VALUES, in polygon order, each with what its card shows:
@@ -369,7 +515,7 @@ Output format: write the reply as plain text. Then, only if one of these happene
 Use value names exactly as given above, and leave out any key you don't need."""
 
 
-PROMPT_CLOSE = """Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) is closing a moment. A moment is a stretch of real time in which they had three cards from their polygon of values, each showing one thing to try inside {activity}, and came back to reflect. Here is what was on the cards and what they wrote.
+PROMPT_CLOSE = """Someone getting into {activity} (they started out wanting to get better at {aspect}{aspect_note}) is closing a moment. A moment is a stretch of real time in which they had three cards from their polygon of values, each showing one thing to try inside {activity}, and came back to reflect.{person_note} Here is what was on the cards and what they wrote.
 
 {cards_text}
 THE WHOLE POLYGON, in order (neighbours are alike), each value with the thing to try on its card:
@@ -383,13 +529,14 @@ Decide, from the reflections:
 2. "star": values (on the polygon) that their reflections show resonated: something they noticed, liked, or wanted more of. Only from what they wrote; an empty list is fine.
 3. "add": at most {slots_left} new thing(s) to try that their reflections point at and the polygon lacks, each in the shape of a card (when / try / why, with kind, who, op extend or substitute) plus a name, an inside sentence and a find sentence for the value it would be, in case it becomes one. My code decides whether each joins an existing value or becomes a new one. Prefer no change: the polygon should stay the same unless a reflection clearly calls for something new.
 4. "reframe": null, unless what they wrote shows that the thing they're working on has shifted away from {aspect} for now; then {"to": "2-4 words naming what they'd work on for now", "reason": "one short clause quoting them"}. It is a suggestion they can keep or deny, in the register of "for now": never a correction, and {aspect} stays on the polygon whatever they decide.
-5. "changed": two to four sentences to them, in the second person, saying what changes and why, quoting their own words where that's the reason. Where a card's moment came up (or didn't), say so: "Focus moves to X: it's where a moment came up, and you wrote ...". If nothing changes but the focus, say that.
-6. "note": two to four sentences to them, in the second person, about what their reflections show, grounded in {activity}. No praise, no therapy, no stock phrases."""
+5. "changed": {changed_instruction}
+6. "note": two to four sentences to them, in the second person, about what their reflections show, grounded in {activity}. No praise, no therapy, no stock phrases.{hidden_rule}
+7. "level": how far along they seem now, as a short guess, only if their reflections show it has moved; otherwise null."""
 
 PROMPT_CLOSE_FORMAT = """
 
 Output format: return only JSON, no other text.
-{"next_focus": "a value name, or null", "star": ["value names"], "add": [{"when": "...", "try": "...", "why": "...", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "op": "extend|substitute", "name": "2-4 words", "inside": "one sentence", "find": "one sentence"}], "reframe": null, "changed": "...", "note": "..."}"""
+{"next_focus": "a value name, or null", "star": ["value names"], "add": [{"when": "...", "try": "...", "why": "...", "kind": "do|notice|say|be", "who": "solo|one other|the group|the other side", "op": "extend|substitute", "name": "2-4 words", "inside": "one sentence", "find": "one sentence"}], "reframe": null, "changed": "...", "note": "...", "level": null}"""
 
 
 PROMPT_REORDER = """Here are {n_values} values of {activity}, each with one sentence on what you attend to when it's in play and the thing to try currently on its card. Arrange them around a polygon so that each value sits next to the two values most similar to it in what they ask of the person; the last is next to the first.
@@ -406,6 +553,7 @@ Output format: return only this, and no other text.
 
 # The card wording for a queued reframe (spec v4 §6). The code renders it; the model supplies `to` and `reason`.
 REFRAME_TEXT = "Want to make {to} the thing you're working on for now? {aspect} stays on the polygon."
+REFRAME_TEXT_HIDDEN = "Want to make {to} the thing you're working on for now? {aspect} is still there for later."   # v5
 
 
 # =============================================================================
@@ -765,12 +913,29 @@ def _clean_move(raw, fallback_id: str, phases: list[str] | None = None) -> dict 
     targets = str(raw.get("targets") or "").strip() or None
     if targets and same_name(targets, ASPECT_ID):
         targets = ASPECT_ID
+    elif targets and PERSON_ID.fullmatch(targets.lower()):
+        targets = targets.lower()
     after = str(raw.get("after") or "").strip() or None
     to = str(raw.get("to") or "").strip() or None
     if not (op == "substitute" and targets == ASPECT_ID):
         to = None
-    return {"id": mid, "when": when, "try": try_, "why": why, "kind": kind, "who": who, "phase": phase,
-            "op": op, "targets": targets, "after": after, "to": to, "rank": None, "state": "unchecked"}
+    out = {"id": mid, "when": when, "try": try_, "why": why, "kind": kind, "who": who, "phase": phase,
+           "op": op, "targets": targets, "after": after, "to": to, "rank": None, "state": "unchecked"}
+    title = plain(str(raw.get("title") or "")).strip().rstrip(".")
+    if title:
+        out["title"] = title
+    term = re.sub(r"\s+", " ", str(raw.get("term") or "")).strip().strip("'\"")
+    if term and term.lower() not in ("none", "n/a", "null"):
+        out["term"] = term                                     # v5: what people in the activity call it                                   # v5: the action's short name (the card's heading)
+    value = re.sub(r"\s+", " ", str(raw.get("value") or "")).strip()
+    if value:
+        out["value"] = value                                   # v5: which value it was written under (PROMPT MOVES VALUES)
+        out["toward_goal"] = bool(raw.get("toward_goal"))      # v5: that value is mostly a route to their goal
+        out["for_them"] = norm_tag(raw.get("for_them"), FOR_THEM) or ("goal" if out["toward_goal"] else "other")
+    fw = norm_tag(raw.get("for_whom"), FOR_WHOM)
+    if fw:
+        out["for_whom"] = fw
+    return out
 
 
 def _clean_moves(data) -> tuple[list[str], list[dict], list[str]]:
@@ -779,6 +944,19 @@ def _clean_moves(data) -> tuple[list[str], list[dict], list[str]]:
         data = {"moves": data}
     if not isinstance(data, dict):
         return [], [], []
+    if isinstance(data.get("values"), list) and not data.get("moves"):   # v5: values, each holding its specifics
+        flat = []
+        for v in data["values"]:
+            if not isinstance(v, dict):
+                continue
+            name = re.sub(r"\s+", " ", str(v.get("name") or "")).strip()
+            for_them = norm_tag(v.get("for_them"), FOR_THEM) or ""
+            toward = str(v.get("toward_goal")).strip().lower() in ("true", "yes", "1") or for_them == "goal"
+            for raw in v.get("moves") or []:
+                if isinstance(raw, dict):
+                    flat.append({**raw, "value": name or raw.get("value"), "toward_goal": toward,
+                                 "for_them": "goal" if toward else (for_them or "other")})
+        data = {**data, "moves": flat}
     phases = [str(p).strip() for p in (data.get("phases") or []) if str(p).strip()]
     # pass 1: the model's own ids, canonicalised (M3, m3, 03 -> m03); duplicates and unusable ids get fresh ones in
     # pass 2, after every explicit id is known, so a fallback never collides with a later explicit id
@@ -833,7 +1011,7 @@ def move_item_problems(mv: dict, aspect: str = "", phases: list[str] | None = No
     return out
 
 
-def op_problems(mv: dict, moves: list[dict], allowed_ops: tuple[str, ...] = MOVES_OPS) -> list[str]:
+def op_problems(mv: dict, moves: list[dict], allowed_ops: tuple[str, ...] = MOVES_OPS, known: list[dict] = ()) -> list[str]:
     """The targets rule (spec v4 §4): condition / loosen / pair must target a move the person said they do
     (state done) or the reserved id `aspect`; a substitute may target `aspect`; nothing else carries targets.
     Which ops a producer may use is `allowed_ops`. Pure: the eval imports it."""
@@ -846,12 +1024,12 @@ def op_problems(mv: dict, moves: list[dict], allowed_ops: tuple[str, ...] = MOVE
         if not targets:
             out.append(f'{mid} is a {op} and needs "targets": the move it modifies, or "aspect"')
         elif targets != ASPECT_ID:
-            target = next((m for m in moves if m.get("id") == targets), None)
+            target = next((m for m in list(moves) + list(known) if m.get("id") == targets), None)
             if not target:
                 out.append(f'{mid} targets {targets}, which isn\'t a move I know ("targets" holds the id of a move in the '
                            f'list, or the word aspect; leave it out otherwise)')
             elif target.get("state") != "done":
-                out.append(f'{mid} targets {targets}, which they haven\'t said they do (only "aspect" may be a target here)')
+                out.append(f'{mid} targets {targets}, which they haven\'t said they do (only "aspect" or a p-id may be a target here)')
     elif targets and not (op == "substitute" and targets == ASPECT_ID):
         out.append(f'{mid} has "op": "{op}" and shouldn\'t carry targets')
     return out
@@ -891,24 +1069,30 @@ def repeated_moves(moves: list[dict]) -> dict[str, str]:
 
 
 def move_problems(moves: list[dict], first: list[str], phases: list[str], aspect: str,
-                  allowed_ops: tuple[str, ...] = MOVES_OPS) -> list[str]:
-    """Everything wrong with PROMPT MOVES' list, for the one re-ask (spec v4 §2.1)."""
+                  allowed_ops: tuple[str, ...] = MOVES_OPS, known: list[dict] = (), per_value: bool = False,
+                  expect_idle: bool = False) -> list[str]:
+    """Everything wrong with PROMPT MOVES' list, for the one re-ask (spec v4 §2.1; v5: values_problems too)."""
     out = []
     n = len(moves)
-    if not MOVES_RANGE[0] <= n <= MOVES_RANGE[1]:
-        out.append(f"{n} moves (I want {MOVES_RANGE[0]}-{MOVES_RANGE[1]})")
+    lo, hi = VALUE_MOVES_RANGE if per_value else MOVES_RANGE
+    if not lo <= n <= hi:
+        out.append(f"{n} moves (I want {lo}-{hi})")
+    if per_value:
+        out += values_problems(moves, aspect, expect_idle=expect_idle)
+        out += first_problems(moves, first, aspect)
     if not 3 <= len(phases) <= 6:
         out.append(f"{len(phases)} phases (I want 3-6)")
     ids = [m["id"] for m in moves]
     for mv in moves:
         out += move_item_problems(mv, aspect, phases)
-        out += op_problems(mv, moves, allowed_ops)
+        out += op_problems(mv, moves, allowed_ops, known)
     for mid, other in repeated_moves(moves).items():
         mv = next((m for m in moves if m["id"] == mid), {})
         out.append(f'{mid} repeats {other} word for word ("{short(mv.get("try", ""), 60)}"); every move is a different thing to try')
-    about = sum(1 for m in moves if m.get("targets") == ASPECT_ID)
+    known_ids = {k["id"] for k in known}
+    about = sum(1 for m in moves if m.get("targets") == ASPECT_ID or m.get("targets") in known_ids)
     if not ASPECT_TARGETS[0] <= about <= ASPECT_TARGETS[1]:
-        out.append(f'{about} moves about {aspect} itself with "targets": "aspect" (I want {ASPECT_TARGETS[0]}-{ASPECT_TARGETS[1]})')
+        out.append(f'{about} moves about something they already do, with "targets" (I want {ASPECT_TARGETS[0]}-{ASPECT_TARGETS[1]})')
     if len(first) != 3 or len(set(first)) != 3 or any(f not in ids for f in first):
         out.append('"first" must name exactly three different ids from the list')
     for mv in moves:
@@ -918,6 +1102,80 @@ def move_problems(moves: list[dict], first: list[str], phases: list[str], aspect
     if _after_cycles(moves):
         out.append('"after" goes in a circle')
     return out
+
+
+def value_groups(moves: list[dict]) -> list[tuple[str, list[str]]]:
+    """[(value name, [move ids])] in the order the values first appear; moves without a value are left out."""
+    out: dict[str, list[str]] = {}
+    for mv in moves:
+        if mv.get("value"):
+            out.setdefault(mv["value"], []).append(mv["id"])
+    return list(out.items())
+
+
+def values_problems(moves: list[dict], aspect: str, expect_idle: bool = False) -> list[str]:
+    """v5 (PROMPT MOVES VALUES): 8-12 values, each with 3-4 specific things to try, each with a short name, each
+    "when" a moment rather than a category. (expect_idle is kept for the call sites; the first three's rules are
+    first_problems.)"""
+    out = []
+    groups = value_groups(moves)
+    for name, ids in groups:
+        if len(ids) < VALUE_MOVES[0]:
+            out.append(f'the value "{name}" has {len(ids)} things to try (I want {VALUE_MOVES[0]}-{VALUE_MOVES[1]})')
+        if is_vague(name):
+            out.append(f'"{name}" is a catch-all, not a value of the activity')
+    loose = [m["id"] for m in moves if not m.get("value")]
+    if loose:
+        out.append(f"{', '.join(loose[:5])} sit outside any value")
+    vague_when = [m["id"] for m in moves if len(str(m.get("when") or "").split()) < WHEN_MIN_WORDS]
+    if vague_when:
+        out.append(f'{", ".join(vague_when[:6])}: "when" names a category, not a moment; say where they are, where the '
+                   f'others are and what just happened')
+    untitled = [m["id"] for m in moves if not m.get("title")]
+    if untitled:
+        out.append(f'{", ".join(untitled[:5])} {"has" if len(untitled) == 1 else "have"} no "title" (the short name of the action)')
+    return out
+
+
+def partners_involved(moves: list[dict]) -> bool:
+    """Is the activity, as this person does it, done with partners or a group on their side? At least a third of its things involve
+    one other or the group (an opponent, "the other side", doesn't count; nor does a solo activity's occasional company)."""
+    counted = [m for m in moves if m.get("who")]
+    return bool(counted) and sum(1 for m in counted if m["who"] in ("one other", "the group")) * 3 >= len(counted)
+
+
+def first_problems(moves: list[dict], first: list[str], aspect: str) -> list[str]:
+    """v5: what the first three must be, in code (the friend's criteria, 10/24-26): mostly things to do, none from a
+    value that is their goal or a part they already take part in, and, where others are involved, at least one done
+    for someone else. Named for the re-ask; repair_first() applies what it can on the keep-anyway path."""
+    out = []
+    picked = [m for m in moves if m["id"] in first]
+    if len(picked) < 3:
+        return out
+    bad = [m["id"] for m in picked if m.get("for_them") in ("goal", "already")]
+    if bad:
+        out.append(f'"first" has {", ".join(bad)}, from a value that is their goal or a part they already take part in; '
+                   f'the first three come from the moment where they have nothing to do')
+    if sum(1 for m in picked if m.get("kind") == "do") < 2:
+        out.append('"first" should be mostly things to do (kind do), not things to notice: a beginner needs something concrete to do')
+    if partners_involved(moves) and not any(m.get("for_whom") == "other" for m in picked):
+        out.append('none of "first" is done for someone else ("for_whom": "other"); they do this with others, so at least one of the three must be')
+    return out
+
+
+def repair_first(moves: list[dict], first: list[str]) -> list[str]:
+    """Keep the model's order; drop first-picks from a goal or already-covered value; fill from gap values' things to
+    do (then anything from a gap value), in list order."""
+    ok = [f for f in first if (next((m for m in moves if m["id"] == f), {}) or {}).get("for_them") not in ("goal", "already")]
+    pool = [m["id"] for m in moves if m.get("for_them") == "gap" and m.get("kind") == "do"] + \
+           [m["id"] for m in moves if m.get("for_them") == "gap"] + \
+           [m["id"] for m in moves if m.get("for_them") not in ("goal", "already")]
+    for mid in pool:
+        if len(ok) >= 3:
+            break
+        if mid not in ok:
+            ok.append(mid)
+    return ok[:3]
 
 
 def assign_ranks(moves: list[dict], first: list[str]) -> None:
@@ -1229,7 +1487,108 @@ def aspect_note(j: dict) -> str:
     return ""
 
 
-# Words that carry no value of their own, so a fallback name skips them ("Use", from "Use a screen ...").
+# ---- v5: the person read ---------------------------------------------------------------
+def clean_questions(qs) -> list[str]:
+    """At most MAX_PERSON_QUESTIONS, each a short question; a long one is dropped, not shortened (a long
+    questionnaire is the barrier Travis named, 10/24)."""
+    out = []
+    for q in qs if isinstance(qs, list) else ([qs] if qs else []):
+        q = re.sub(r"\s+", " ", str(q or "")).strip()
+        if not q or len(q.split()) > PERSON_QUESTION_WORDS:
+            continue
+        q = q if q.endswith("?") else q.rstrip(".") + "?"
+        if not has_name(q, out):
+            out.append(q)
+    return out[:MAX_PERSON_QUESTIONS]
+
+
+def read_person(backend, answer: str, activity: str, aspect: str, qa: list[dict] | None = None) -> dict:
+    """PROMPT PERSON: level, what they already do, setting, and (first read only, only if needed) one or two short
+    questions. With qa (their answers), never asks again. A failed call gives an empty read, not an error: the
+    journal still opens, as v4 would have."""
+    pairs = "\n".join(f"Q: {x['q']}\nA: {x['a'] or '(skipped)'}" for x in (qa or []))
+    prompt = fill(PROMPT_PERSON, activity=activity, aspect=aspect, answer=answer.strip(), question=OPENING_QUESTION,
+                  qa=fill(PROMPT_PERSON_QA, pairs=pairs) if qa else "")
+    try:
+        data, raw = ask_json(backend, prompt, "person", 1500)
+    except RuntimeError as e:
+        data, raw = {}, f"[failed] {e}"
+    data = data if isinstance(data, dict) else {}
+    def phrases(key, seen=()):
+        out = []
+        for d in data.get(key) or []:
+            d = re.sub(r"\s+", " ", str(d or "")).strip().rstrip(".")
+            if d and not has_name(d, out) and not has_name(d, seen):
+                out.append(d)
+        return out
+    does = phrases("does")
+    defaults = phrases("defaults", does)      # what the activity forces on anyone doing it their way
+    idle = [x if x.lower().startswith("when") else "when " + x for x in phrases("idle")]   # where they have nothing to do
+    enough = True if qa else str(data.get("enough", True)).strip().lower() not in ("false", "no", "0")
+    questions = [] if enough else clean_questions(data.get("questions"))
+    return {"level": str(data.get("level") or "").strip(), "evidence": str(data.get("evidence") or "").strip(),
+            "does": does, "defaults": defaults, "idle": idle, "context": str(data.get("context") or "").strip(),
+            "questions": questions, "qa": list(qa or []), "prompt": prompt, "raw": raw}
+
+
+def person_moves(person: dict) -> list[dict]:
+    """Each thing they said they already do becomes a move with state done and id p1, p2, ...: never clustered,
+    never on a card, but a valid target for condition / loosen / pair (v4's targets rule already allows a done move)."""
+    things = list(person.get("does") or []) + [d for d in (person.get("defaults") or []) if not has_name(d, person.get("does") or [])]
+    return [{"id": f"p{i}", "when": "", "try": d, "why": "", "kind": "do", "who": "", "phase": "", "op": "extend",
+             "targets": None, "after": None, "to": None, "rank": None, "state": "done", "from": "person",
+             "default": i > len(person.get("does") or [])}
+            for i, d in enumerate(things, 1)]
+
+
+def known_moves(j: dict) -> list[dict]:
+    return [m for m in j.get("moves", []) if m.get("from") == "person"]
+
+
+def polygon_moves(j: dict) -> list[dict]:
+    return [m for m in j.get("moves", []) if m.get("from") != "person"]
+
+
+def person_text(person: dict | None, known: list[dict]) -> str:
+    """The person block in PROMPT MOVES."""
+    person = person or {}
+    lines = [f"- How far along they seem (a guess): {person.get('level') or 'unknown'}"
+             + (f" (from: {person['evidence']})" if person.get("evidence") else "")]
+    said = [m for m in known if not m.get("default")]
+    forced = [m for m in known if m.get("default")]
+    lines.append("- What they already do or know, by id: "
+                 + ("; ".join(f"{m['id']}: {m['try']}" for m in said) if said else "only {aspect}"))
+    if forced:
+        lines.append("- What {activity} makes them do anyway, whether they think about it or not, by id: "
+                     + "; ".join(f"{m['id']}: {m['try']}" for m in forced))
+    if person.get("idle"):
+        lines.append("- Where they most likely have nothing to do and just wait: " + "; ".join(person["idle"]))
+    if person.get("context"):
+        lines.append(f"- How, where and with whom: {person['context']}")
+    for x in person.get("qa") or []:
+        if x.get("a"):
+            lines.append(f"- Asked \"{x['q']}\", they said: \"{x['a']}\"")
+    return "\n".join(lines)
+
+
+def person_note(j: dict, lead: bool = False) -> str:
+    """One or two sentences for MODIFY / MORE / CHAT / CLOSE, so every later call knows who it's talking to."""
+    p = j.get("person") or {}
+    if not p.get("level") and not known_moves(j):
+        return ""
+    bits = []
+    if p.get("level"):
+        bits.append(f"they seem {p['level']}")
+    done = [m["try"] for m in known_moves(j)] + [m["try"] for m in polygon_moves(j) if m.get("state") == "done"]
+    if done:
+        bits.append("they already do: " + "; ".join(done[:10]))
+    if p.get("context"):
+        bits.append(f"they do it {p['context']}" if not p["context"].lower().startswith(("with", "in", "at", "on")) else p["context"])
+    text = "From what they've told you, " + "; ".join(bits) + "."
+    return (text + "\n") if lead else (" " + text)
+
+
+# Words that carry no value of their own, so a fallback name skips them ("Use", from "Use the ... ").
 GENERIC_WORDS = {"use", "using", "used", "take", "taking", "keep", "keeping", "look", "looking", "make", "making",
                  "get", "getting", "let", "try", "trying", "say", "see", "put", "give", "then", "before", "after",
                  "instead", "more", "less", "once", "into", "out", "off", "from", "where", "what", "who", "how",
@@ -1254,7 +1613,8 @@ def fallback_name(moves: list[dict], used: list[str]) -> str:
     return f"Group {k}"
 
 
-def repair_moves(moves: list[dict], first: list[str], phases: list[str], aspect: str) -> tuple[list[dict], list[str]]:
+def repair_moves(moves: list[dict], first: list[str], phases: list[str], aspect: str,
+                 known: list[dict] = ()) -> tuple[list[dict], list[str]]:
     """The keep-anyway path after the one re-ask: drop what the move rule forbids (drills, promises, empty
     fields), downgrade tags the code can't use, and make `first` and `after` point at real moves."""
     out = []
@@ -1269,7 +1629,8 @@ def repair_moves(moves: list[dict], first: list[str], phases: list[str], aspect:
             mv["who"] = "solo"
         if phases and mv.get("phase") not in phases:
             mv["phase"] = match_name(mv.get("phase"), phases) or (phases[0] if phases else "")
-        if mv.get("op") not in MOVES_OPS or (mv.get("op") in TARGET_OPS and mv.get("targets") != ASPECT_ID):
+        ok_targets = {ASPECT_ID} | {k["id"] for k in known}
+        if mv.get("op") not in MOVES_OPS or (mv.get("op") in TARGET_OPS and mv.get("targets") not in ok_targets):
             mv["op"], mv["targets"], mv["to"] = "extend", None, None
         if mv.get("op") not in TARGET_OPS and not (mv.get("op") == "substitute" and mv.get("targets") == ASPECT_ID):
             mv["targets"] = None
@@ -1291,6 +1652,8 @@ def repair_moves(moves: list[dict], first: list[str], phases: list[str], aspect:
             mv["after"] = None
     first = [f for f in first if f in ids]
     first = list(dict.fromkeys(first))[:3]
+    if any(m.get("for_them") for m in out):   # v5 (values): the first three come from a gap, not their goal or what they do
+        first = repair_first(out, first)
     for mid in ids:
         if len(first) >= 3:
             break
@@ -1299,35 +1662,41 @@ def repair_moves(moves: list[dict], first: list[str], phases: list[str], aspect:
     return out, first
 
 
-def run_prompt_moves(backend, activity: str, aspect: str, answer: str) -> tuple[list[str], list[dict], list[str], str, list[str]]:
+def run_prompt_moves(backend, activity: str, aspect: str, answer: str, person: dict | None = None,
+                     known: list[dict] = (), per_value: bool = False) -> tuple[list[str], list[dict], list[str], str, list[str]]:
     """PROMPT MOVES with its backstop: move_problems() names what's wrong and the model is asked once more;
     the list with fewer problems is kept and repaired. Returns (phases, moves, first, prompt, raw replies)."""
-    prompt = fill(PROMPT_MOVES + PROMPT_MOVES_FORMAT, activity=activity, aspect=aspect, answer=answer,
+    known = list(known)
+    expect_idle = bool(per_value and (person or {}).get("idle"))
+    template = (PROMPT_MOVES_VALUES + PROMPT_MOVES_VALUES_FORMAT) if per_value else (PROMPT_MOVES + PROMPT_MOVES_FORMAT)
+    prompt = fill(template, activity=activity, aspect=aspect, answer=answer,
+                  person=fill(person_text(person, known), aspect=aspect, activity=activity),
+                  known_ids=", ".join(k["id"] for k in known) or "none",
                   example_solo=EXAMPLE_ACTIVITIES[0].capitalize(), example_group=EXAMPLE_ACTIVITIES[1].capitalize())
-    data, raw = ask_json(backend, prompt, "moves", 8000)
+    data, raw = ask_json(backend, prompt, "moves", 16000 if per_value else 8000)
     raws = [raw]
     phases, moves, first = _clean_moves(data)
-    problems = move_problems(moves, first, phases, aspect)
+    problems = move_problems(moves, first, phases, aspect, known=known, per_value=per_value, expect_idle=expect_idle)
     if problems:
         print(f"  [warn] moves: {'; '.join(problems[:8])}{'; ...' if len(problems) > 8 else ''}; asking again", file=sys.stderr)
         retry = prompt + fill(PROMPT_MOVES_RETRY_NOTE, problems="; ".join(problems[:15]))
         try:
-            data2, raw2 = ask_json(backend, retry, "moves", 8000)
+            data2, raw2 = ask_json(backend, retry, "moves", 16000 if per_value else 8000)
         except RuntimeError as e:  # the re-ask never parsed: the first list is the one with fewer problems
             print("  [warn] moves: the re-ask never parsed; keeping the first list", file=sys.stderr)
             data2, raw2 = None, f"[re-ask failed] {e}"
         raws.append(raw2)
         phases2, moves2, first2 = _clean_moves(data2)
-        problems2 = move_problems(moves2, first2, phases2, aspect)
+        problems2 = move_problems(moves2, first2, phases2, aspect, known=known, per_value=per_value, expect_idle=expect_idle)
         def residual(mvs, fst, phs):   # what each list becomes on the keep-anyway path: fewer problems, then more moves
-            rep, fst2 = repair_moves(copy.deepcopy(mvs), list(fst), phs, aspect)
-            return len(move_problems(rep, fst2, phs, aspect)), -len(rep)
+            rep, fst2 = repair_moves(copy.deepcopy(mvs), list(fst), phs, aspect, known)
+            return len(move_problems(rep, fst2, phs, aspect, known=known, per_value=per_value, expect_idle=expect_idle)), -len(rep)
 
         if len(moves2) >= 3 and residual(moves2, first2, phases2) < residual(moves, first, phases):
             phases, moves, first, problems = phases2, moves2, first2, problems2
         if problems:
-            moves, first = repair_moves(moves, first, phases, aspect)
-            print(f"  [warn] moves, keeping the list anyway: {'; '.join(move_problems(moves, first, phases, aspect)[:6]) or 'repaired'}",
+            moves, first = repair_moves(moves, first, phases, aspect, known)
+            print(f"  [warn] moves, keeping the list anyway: {'; '.join(move_problems(moves, first, phases, aspect, known=known, per_value=per_value, expect_idle=expect_idle)[:6]) or 'repaired'}",
                   file=sys.stderr)
     if len(moves) < 3:
         raise RuntimeError("PROMPT MOVES returned too few moves to make a polygon")
@@ -1533,6 +1902,82 @@ def name_aspect_cluster(j: dict, name: str) -> str:
     return new
 
 
+def listing_text(moves: list[dict]) -> str:
+    """Every move with its value and tags, for PROMPT FIRST."""
+    lines = []
+    for name, ids in value_groups(moves):
+        by = {m["id"]: m for m in moves}
+        tag = next((by[i].get("for_them") for i in ids if by[i].get("for_them")), "other")
+        lines.append(f"{name} ({'their goal' if tag == 'goal' else 'they already take part in this' if tag == 'already' else 'nothing to do here yet' if tag == 'gap' else 'other'}):")
+        for i in ids:
+            m = by[i]
+            lines.append(f"  - {i}: {m.get('title') or short(m['try'], 60)}"
+                         + (f" [{m['term']}]" if m.get("term") else "")
+                         + f" | when {m['when']} | {m.get('kind', 'do')}, {'for someone else' if m.get('for_whom') == 'other' else 'for themselves'}")
+    return "\n".join(lines)
+
+
+def run_prompt_first(backend, j: dict, person: dict, known: list[dict]) -> tuple[list[str], str, list[str]]:
+    """PROMPT FIRST: the first moment's three ids and the reason. One re-ask on first_problems(); the keep-anyway path
+    is repair_first(). Returns (first, why, raw replies); falls back to the moves prompt's own `first` on failure."""
+    moves = polygon_moves(j)
+    prompt = fill(PROMPT_FIRST + PROMPT_FIRST_FORMAT, activity=j["activity"], aspect=j["aspect"], answer=j["answer"].strip(),
+                  person=fill(person_text(person, known), aspect=j["aspect"], activity=j["activity"]),
+                  listing=listing_text(moves))
+    raws, picked, why = [], [], ""
+    ids = {m["id"] for m in moves}
+    for attempt in range(2):
+        p = prompt if attempt == 0 else prompt + fill(PROMPT_MOVES_RETRY_NOTE, problems="; ".join(problems))
+        try:
+            data, raw = ask_json(backend, p, "first", 1500)
+        except RuntimeError as e:
+            raws.append(str(e)[:300])
+            problems = ["no JSON came back"]
+            continue
+        raws.append(raw)
+        data = data if isinstance(data, dict) else {}
+        picked = [str(x).strip() for x in (data.get("first") or []) if str(x).strip() in ids]
+        picked = list(dict.fromkeys(picked))[:3]
+        why = re.sub(r"\s+", " ", str(data.get("why") or "")).strip()
+        problems = ([f"{len(picked)} ids from the list (I want 3)"] if len(picked) < 3 else []) + first_problems(moves, picked, j["aspect"])
+        if not problems:
+            return picked, why, raws
+        print(f"  [warn] first: {'; '.join(problems)}{'; asking again' if attempt == 0 else ''}", file=sys.stderr)
+    if len(picked) < 3:
+        picked = (picked + [f for f in j.get("first", []) if f not in picked])[:3]
+    return repair_first(moves, picked), why, raws
+
+
+def first_focus(j: dict) -> str | None:
+    """The cluster holding the first of `first` that isn't about the aspect itself (or the first of `first`).
+    v5 (per_value): never the aspect's value or a value the model tagged as mostly a route to the goal; if every
+    `first` move sits in one of those, the first such value in polygon order that isn't."""
+    def tag(c):
+        tags = [(move_by_id(j, x) or {}).get("for_them") for x in c["moves"]]
+        if c["name"] == j.get("aspect_cluster") or "goal" in tags or any((move_by_id(j, x) or {}).get("toward_goal") for x in c["moves"]):
+            return "goal"
+        if "already" in tags:
+            return "already"
+        return "gap" if "gap" in tags else "other"
+    ids = [f for f in j.get("first", []) if (move_by_id(j, f) or {}).get("targets") != ASPECT_ID] or j.get("first", [])
+    if j.get("per_value"):
+        # a gap (where they have nothing to do yet) before anything else; never their goal or what they already do
+        for want in ("gap", "other"):
+            for f in ids:
+                c = cluster_of_move(j, f)
+                if c and tag(c) == want:
+                    return c["name"]
+            for n in j.get("order", []):
+                c = cluster_by_name(j, n)
+                if c and tag(c) == want:
+                    return n
+    for f in ids:
+        c = cluster_of_move(j, f)
+        if c:
+            return c["name"]
+    return None
+
+
 def new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="journals") -> dict:
     """The journal dict is the whole state of one person's history with one activity: it's what
     journal.json holds and what every step reads and updates in place before save_journal() rewrites it."""
@@ -1544,10 +1989,12 @@ def new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, o
         d = root / f"{slug}-{k}"
         k += 1
     return {
-        "version": 4, "created": now(), "updated": now(), "dir": str(d), "slug": d.name,
+        "version": 5, "created": now(), "updated": now(), "dir": str(d), "slug": d.name,
         "backend": backend_name, "final_model": final_llm.model, "hidden_model": hidden_llm.model,
         "answer": answer, "activity": activity, "aspect": aspect,
-        "aspect_cluster": "",                        # the cluster nearest the aspect: the first focus, protected at close
+        "person": {},                                # v5: PROMPT PERSON's read (level, evidence, context, questions + answers, prompt, raw)
+        "level_history": [],                         # v5: the level guess at open and whenever a close moved it
+        "aspect_cluster": "",                        # the cluster nearest the aspect: protected at close (v5: no longer the first focus)
         "aspect_history": [{"aspect": aspect, "from": "answer", "moment": 1, "time": now()}],
         "example": "",
         "phases": [], "first": [],                   # PROMPT MOVES: the parts of the activity; the three it would say first
@@ -1567,20 +2014,61 @@ def new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, o
 
 
 def open_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out="journals",
-                 order_mode="auto") -> dict:
+                 order_mode="auto", person: dict | None = None, per_value: bool | None = None) -> dict:
     """The first search: hidden steps, the moves, the clusters and their names, the order, and the first
     open moment. Shared by the terminal version and the website. Returns the journal dict.
     order_mode: "embed" (fall back to the model if the backend can't embed), "model", or "auto" (= embed)."""
+    per_value = PER_VALUE if per_value is None else per_value
     j = new_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, out)
+    j["per_value"] = per_value
+    if person is None:   # v5: the person read; the page and the CLI call read_person() first so they can ask its questions
+        person = read_person(hidden_llm, answer, activity, aspect)
+    j["person"] = {k: person.get(k) for k in ("level", "evidence", "defaults", "idle", "context", "questions", "qa", "prompt", "raw")}
+    j["level_history"] = [{"moment": 1, "level": person.get("level", ""), "from": "person", "time": now()}]
+    known = person_moves(person)
     j["example"], p1 = run_prompt_1(hidden_llm, activity, aspect)
-    j["phases"], j["moves"], j["first"], pm, raws_m = run_prompt_moves(final_llm, activity, aspect, answer)
-    for mv in j["moves"]:
+    j["phases"], moves, j["first"], pm, raws_m = run_prompt_moves(final_llm, activity, aspect, answer, person, known, per_value)
+    for mv in moves:
         mv["from"] = "moves"
+    j["moves"] = known + moves   # the person's own moves are never clustered: polygon_moves(j) is what the polygon holds
 
-    emb = cluster_by_embeddings(j["moves"], hidden_llm, activity, aspect) if order_mode != "model" else None
-    if emb:
-        groups = [[j["moves"][i]["id"] for i in g] for g in emb["groups"]]
-        res = run_prompt_name(final_llm, activity, aspect, j["example"], j["moves"], groups, aspect_group=emb["focus"])
+    vgroups = value_groups(moves) if per_value else []
+    from_values = len(vgroups) >= CLUSTERS_RANGE[0] // 2   # else the model ignored the values shape: v4's grouping
+    emb = None
+    if from_values:
+        # v5: the model wrote the values and their specifics together, so the groups are its own; PROMPT NAME (Travis's
+        # PROMPT 3) keeps those names and adds inside / find / the message; the order is the cycle over centroids when
+        # the backend can embed, else the model's.
+        groups, gnames = [ids for _, ids in vgroups], [n for n, _ in vgroups]
+        for mv in moves:   # a move the repair path left without a value joins no group; put it with the first
+            if not mv.get("value"):
+                groups[0].append(mv["id"])
+        about = [sum(1 for mid in g if (next((m for m in moves if m["id"] == mid), {}) or {}).get("targets") == ASPECT_ID) for g in groups]
+        ag = max(range(len(groups)), key=lambda i: (about[i], -i)) if any(about) else (
+            gnames.index(match_name(aspect, gnames)) if match_name(aspect, gnames) else None)
+        res = run_prompt_name(final_llm, activity, aspect, j["example"], moves, groups, names=gnames, aspect_group=ag)
+        build_clusters(j, res["values"])
+        names = [c["name"] for c in j["clusters"]]
+        ordered = order_clusters(j, hidden_llm) if order_mode != "model" else None
+        j["order_model"] = repair_order([names[i] for i in res["order"]], names)
+        if ordered:
+            j["order"], j["order_embed"], j["order_mode"] = ordered[0], list(ordered[0]), "embed"
+            j["similarity"] = {"embed_order": round(ordered[1], 4), "k": len(groups), "n_moves": len(moves)}
+        else:
+            j["order"], j["order_mode"] = list(j["order_model"]), "model"
+        if ag is not None:
+            focus, how = names[ag], "values"
+        elif res["current_vertex"] is not None:
+            focus, how = names[res["current_vertex"]], "model"
+        else:
+            focus, how = j["order"][0], "first"
+    elif order_mode != "model":
+        emb = cluster_by_embeddings(moves, hidden_llm, activity, aspect)
+    if from_values:
+        pass
+    elif emb:
+        groups = [[moves[i]["id"] for i in g] for g in emb["groups"]]
+        res = run_prompt_name(final_llm, activity, aspect, j["example"], moves, groups, aspect_group=emb["focus"])
         build_clusters(j, res["values"])
         names = [c["name"] for c in j["clusters"]]
         j["order"] = [names[i] for i in emb["order"]]
@@ -1589,10 +2077,10 @@ def open_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, 
         j["order_mode"] = "embed"
         j["similarity"] = {"embed_order": round(emb["score"], 4),
                            "model_order": round(score_order(j["order_model"], names, emb["S"]), 4),
-                           "k": len(groups), "n_moves": len(j["moves"])}
+                           "k": len(groups), "n_moves": len(moves)}
         focus, how = names[emb["focus"]], "embed"
     else:
-        res = run_prompt_name(final_llm, activity, aspect, j["example"], j["moves"], None)
+        res = run_prompt_name(final_llm, activity, aspect, j["example"], moves, None)
         build_clusters(j, res["values"])
         names = [c["name"] for c in j["clusters"]]
         j["order"] = repair_order([names[i] for i in res["order"]], names)
@@ -1611,14 +2099,34 @@ def open_journal(backend_name, final_llm, hidden_llm, answer, activity, aspect, 
             focus, how = j["order"][0], "first"
     j["current_vertex"] = focus
     j["aspect_cluster"] = name_aspect_cluster(j, focus)
-    j["current_vertex"] = j["aspect_cluster"]
+    # v5: the first focus is the value holding the move the model would say first (the biggest gap it can reach, built on
+    # what they already do), not the value nearest their goal. The goal's value stays on the polygon, named in their word.
+    start = first_focus(j)
+    j["current_vertex"] = start or j["aspect_cluster"]
+    j["aspect_history"][0]["start"] = j["current_vertex"]
     j["aspect_history"][0]["cluster"] = j["aspect_cluster"]
     j["aspect_history"][0]["how"] = how
     j["message"] = res["message"]
     j["prompts"] = {"prompt_1": p1, "moves": pm, "name": [res["prompt"]]}
     j["raw"] = {"moves": raws_m, "name": [res["raw"]]}
 
-    start_moment(j, changed="This is where you start: the value closest to what you asked about, with the two values beside it.")
+    if per_value:
+        if person.get("idle"):   # v5 (10/26): the first moment's three are their own call, on the friend's criteria
+            first, why, raws_f = run_prompt_first(final_llm, j, person, known)
+            if len(first) == 3:
+                j["first_from_moves"], j["first"], j["first_why"] = list(j["first"]), first, why
+                j["prompts"]["first"] = fill(PROMPT_FIRST, activity=activity, aspect=aspect, answer=answer.strip(),
+                                             person=fill(person_text(person, known), aspect=aspect, activity=activity),
+                                             listing=listing_text(polygon_moves(j)))
+                j["raw"]["first"] = raws_f
+                assign_ranks(polygon_moves(j), first)
+                j["current_vertex"] = first_focus(j) or j["current_vertex"]
+        m = start_moment(j, changed="Three things to try next time. Before you go, answer the question on each one.")
+        expand_cards(j, final_llm, m)
+    else:
+        start_moment(j, changed=("This is where you start: the part of the activity that's likely to open up the most for you right now, "
+                                 "with the two values beside it. " + (f"{display_name(cluster_by_name(j, j['aspect_cluster']))} is on the polygon too."
+                                 if j["current_vertex"] != j["aspect_cluster"] else "")).strip())
     propose_moment1_reframe(j, final_llm)
     save_journal(j)
     return j
@@ -1635,14 +2143,204 @@ def current_moment(j: dict) -> dict | None:
 
 
 def moment_cards(j: dict) -> list[str]:
-    """The three clusters a moment is about: the focus, then its two neighbours (left of the picture first)."""
+    """The three cards of a moment. v4: the focus cluster, then its two neighbours (left of the picture first).
+    v5 (per_value): three slots, "1" "2" "3", each holding one specific thing from the focus value (pick_value_moves)."""
+    if j.get("per_value"):
+        return [str(i) for i in range(1, CARDS_PER_MOMENT + 1)]
     left, right = neighbours(j["order"], j["current_vertex"])
     return [j["current_vertex"], left, right]
+
+
+CARDS_PER_MOMENT = 3
+
+
+def shown_before(j: dict) -> set[str]:
+    return {mid for m in j["moments"] for mid in m.get("shown", [])}
+
+
+def pick_value_moves(j: dict, c: dict, n: int = CARDS_PER_MOMENT) -> list[str]:
+    """v5: the specifics a moment shows for one value: its unchecked moves in rank order, those never shown first."""
+    seen = shown_before(j)
+    cands = [move_by_id(j, mid) for mid in order_cluster_moves([move_by_id(j, x) for x in c["moves"] if move_by_id(j, x)])]
+    cands = [mv for mv in cands if mv and mv.get("state") == "unchecked"]
+    fresh = [mv["id"] for mv in cands if mv["id"] not in seen]
+    return (fresh + [mv["id"] for mv in cands if mv["id"] in seen])[:n]
+
+
+# Telling the person what to feel or value (v5 card write-up). The card says what to do and how the activity works;
+# what it's like is theirs to find (Travis 10/24: "don't bake the values into the things I'm supposed to do").
+VALUE_TELL = re.compile(
+    # a promised payoff: a modal + enjoy / appreciate / love / find it fun..., or a modal + feel + an evaluative word.
+    # A sensation in the present ("you feel a bit dizzy", "your legs feel heavy") is a fact of the activity, not a value.
+    r"\byou(?:'ll| will| may| might| can| should| would| are going to)\s+(?:start to |begin to |come to |really |soon )?"
+    r"(?:enjoy|appreciate|love|discover how|find (?:it |this )?(?:fun|satisfying|rewarding|meaningful|freeing))\b"
+    r"|\byou(?:'ll| will| may| might| can| should| would| are going to)\s+(?:start to |begin to |come to |really |soon )?feel\s+"
+    r"(?:\w+ )?(?:great|good|proud|connected|accomplished|confident|alive|free|amazing|fulfilled|satisfied|part of|closer|at home)\b"
+    r"|\byou (?:start|begin|come) to (?:enjoy|appreciate|love)\b"
+    r"|\bsense of (?:connection|teamwork|belonging|accomplishment|satisfaction|community|flow|joy|pride)\b"
+    r"|\bsatisf(?:ying|action)\b|\bfulfil+(?:ing|ment)\b|\brewarding\b|\bmeaningful\b|\bcamaraderie\b", re.I)
+
+
+def tells_value(text: str) -> bool:
+    return bool(VALUE_TELL.search((text or "").replace("\u2019", "'")))
+
+
+def _lines(v) -> list[str]:
+    if isinstance(v, str):
+        v = re.split(r"\n+|(?:^|\s)(?=\d[.)]\s)", v)
+    out = []
+    for x in v if isinstance(v, list) else []:
+        x = re.sub(r"^\s*(?:\d[.)]|[-*•])\s*", "", str(x or "")).strip()
+        if x:
+            out.append(x)
+    return out
+
+
+def clean_called(raw) -> str:
+    """The one sentence that names the action and says what it is ("This is called a X: ..."), or ''."""
+    if isinstance(raw, dict):   # an older write-up's term block
+        raw = f"This is called a {raw.get('name')}: {raw.get('means')}" if raw.get("name") and raw.get("means") else ""
+    t = re.sub(r"\s+", " ", str(raw or "")).strip()
+    return "" if t.lower() in ("''", '""', "none", "n/a", "null", "-") else t
+
+
+def called_name(called: str) -> str:
+    m = re.search(r"\bcalled (?:a |an |the )?[\"'“]?([^\"'”:.,;]+)", called or "", flags=re.I)
+    return m.group(1).strip() if m else ""
+
+
+def clean_detail(raw: dict, aspect: str, term: str = "") -> tuple[dict | None, list[str]]:
+    """One card's write-up from PROMPT EXPAND, trimmed to its shape; (detail or None, problems for the re-ask)."""
+    if not isinstance(raw, dict):
+        return None, ["a card came back empty"]
+    one = lambda k: re.sub(r"\s+", " ", str(raw.get(k) or "")).strip()
+    d = {"title": plain(one("title")).rstrip("."),
+         "builds_on": one("builds_on"),
+         "scene": _lines(raw.get("scene") or raw.get("situation"))[:SCENE_LINES[1]],
+         "normally": one("normally"),
+         "steps": _lines(raw.get("steps"))[:CARD_STEPS[1]],
+         "enough": one("enough"),
+         "why": _lines(raw.get("why"))[:CARD_LINES_MAX],
+         "key": one("key"),
+         "experiment": _lines(raw.get("experiment"))[:4],
+         "watch": one("watch"),
+         "called": clean_called(raw.get("called") if raw.get("called") is not None else raw.get("term"))}
+    for k in ("watch", "enough", "normally", "key"):
+        if d[k].lower() in ("''", '""', "none", "n/a", "-", "null"):
+            d[k] = ""
+    probs = []
+    who = d["title"] or "a card"
+    if len(d["scene"]) < SCENE_LINES[0]:
+        probs.append(f'"{who}" needs a scene: "Imagine you\'re ..." and {SCENE_LINES[0] - 1}+ lines on who is where and what just happened')
+    if not d["normally"]:
+        probs.append(f'"{who}" has no "normally" (what they would usually do in that moment)')
+    if len(d["steps"]) < CARD_STEPS[0]:
+        probs.append(f'"{who}" needs {CARD_STEPS[0]}-{CARD_STEPS[1]} steps that refer to the scene')
+    if not d["why"]:
+        probs.append(f'"{who}" has no "why"')
+    if term and not d["called"]:
+        probs.append(f'"{who}" doesn\'t say what the action is called: one sentence, "This is called a {term}: ..."')
+    elif d["called"] and ":" not in d["called"]:
+        probs.append(f'"{who}": "called" names it but doesn\'t say what it is ("This is called a X: what it is")')
+    if len(d["experiment"]) < 2:
+        probs.append(f'"{who}" needs 2-3 other moments to try it in ("Try it when ...")')
+    if any(is_drill(x) for x in d["steps"] + d["experiment"]):
+        probs.append(f'"{who}" reads like a drill (a count, or practise / drill)')
+    if any(is_promise(x, aspect) for x in d["why"] + [d["builds_on"]]):
+        probs.append(f'"{who}" promises they\'ll get better instead of saying what happens')
+    shown = [d["title"], d["builds_on"], d["called"], *d["scene"], d["normally"], *d["steps"], d["enough"], *d["why"], d["key"],
+             *d["experiment"], d["watch"]]
+    if any(tells_value(x) for x in shown):
+        probs.append(f'"{who}" tells them what to feel or value')
+    if any(has_label(x) for x in shown if x):   # a tag used as a label ("Kind: notice"), not the word in a sentence
+        probs.append(f'"{who}" shows an internal label')
+    return (d if not probs else None), probs
+
+
+def last_moment_text(j: dict) -> str:
+    """What they tried and wrote last moment, for PROMPT EXPAND's builds_on."""
+    closed = [m for m in j["moments"] if m.get("closed")]
+    if not closed:
+        return ""
+    m = closed[-1]
+    lines = []
+    for card in m["cards"]:
+        mv = move_by_id(j, m["card_moves"].get(card)) or {}
+        r = (m["reflections"].get(card) or "").strip()
+        t = m.get("transfer", {}).get(card)
+        lines.append(f'- "{mv.get("title") or short(mv.get("try", ""), 60)}": '
+                     + ("a moment came up" if t else "no moment came up" if t is False else "")
+                     + (f'; they wrote: "{short(r, 240)}"' if r else ""))
+    return "Last time they tried these, and wrote:\n" + "\n".join(lines) + "\n"
+
+
+def expand_cards(j: dict, backend, m: dict | None = None, cards: list[str] | None = None) -> None:
+    """v5: PROMPT EXPAND writes up a moment's cards the way the 10/24 ChatGPT reply did (situation, steps, why,
+    what to experiment with, one thing to watch), for this person and after what they wrote last time. One call,
+    one re-ask for the cards that broke a rule; a card that never comes back clean keeps its when / try / why."""
+    m = m or current_moment(j)
+    if not m or backend is None:
+        return
+    cards = cards or m["cards"]
+    todo = [move_by_id(j, m["card_moves"].get(c)) for c in cards]
+    todo = [mv for mv in todo if mv]
+    if not todo:
+        return
+    def items_text(mvs):
+        return "\n".join(f'- id {mv["id"]}: "{mv.get("title") or short(mv["try"], 60)}" | term {mv.get("term") or "(none given)"} | when {mv["when"]} | try {mv["try"]} | why {mv["why"]}'
+                         for mv in mvs)
+    base = fill(PROMPT_EXPAND + PROMPT_EXPAND_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j),
+                person_note=person_note(j), history=last_moment_text(j), items=items_text(todo))
+    record = m.setdefault("expand", [])
+    terms = {mv["id"]: mv.get("term", "") for mv in todo}
+    problems: list[str] = []
+    for attempt in range(2):
+        prompt = base if attempt == 0 else base + fill(PROMPT_MOVES_RETRY_NOTE, problems="; ".join(problems))
+        try:
+            data, raw = ask_json(backend, prompt, "expand", 6000)
+        except RuntimeError as e:
+            record.append({"prompt": prompt, "raw": str(e)[:500]})
+            continue
+        record.append({"prompt": prompt, "raw": raw})
+        items = data.get("cards") if isinstance(data, dict) else data
+        by_id = {str(x.get("id")): x for x in (items or []) if isinstance(x, dict)}
+        problems = []
+        left = []
+        for i, mv in enumerate(todo):
+            raw_card = by_id.get(mv["id"]) or ((items or [])[i] if items and i < len(items) and isinstance(items[i], dict)
+                                                and not by_id.get(str(items[i].get("id"))) else None)
+            d, probs = clean_detail(raw_card, j["aspect"], term=mv.get("term", ""))
+            if d:
+                mv["detail"] = d
+            else:
+                problems += probs
+                left.append(mv)
+        todo = left
+        if not todo:
+            break
+        base = fill(PROMPT_EXPAND + PROMPT_EXPAND_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j),
+                    person_note=person_note(j), history=last_moment_text(j), items=items_text(todo))
+    if todo:
+        print(f"  [warn] expand: {len(todo)} card(s) keep their short form ({'; '.join(problems[:4])})", file=sys.stderr)
+    save_journal(j)
+
+
+def top_up_value(j: dict, backend, c: dict | None, n: int = CARDS_PER_MOMENT, tries: int = 4) -> None:
+    """v5: make sure a value has n specifics left to show (PROMPT MORE writes the missing ones)."""
+    if not c or backend is None:
+        return
+    for _ in range(tries):
+        if len([mid for mid in pick_value_moves(j, c, n) if mid not in shown_before(j)]) >= n:
+            return
+        if not generate_more(j, backend, c):
+            return
 
 
 def moment_fold(j: dict, m: dict | None = None) -> list[str]:
     """The two "Further around" clusters: the next ring out from the live focus, never one of the moment's cards
     (the person may have moved the focus mid-moment), in polygon order."""
+    if j.get("per_value"):
+        return []   # v5: nothing further around is shown; the values stay hidden
     cards = m["cards"] if m else moment_cards(j)
     hops = hops_from(j["order"], j["current_vertex"])
     ring = sorted((n for n in j["order"] if hops[n] >= 2 and n not in cards), key=lambda n: (hops[n], j["order"].index(n)))[:2]
@@ -1675,7 +2373,20 @@ def start_moment(j: dict, changed: str = "", note: str = "") -> dict:
     """Open a new moment on the current focus. Snapshots the polygon and the move on each card as it is now."""
     refresh_pointers(j)
     cards = moment_cards(j)
-    card_moves = {n: cluster_by_name(j, n).get("current") for n in cards}
+    value = j["current_vertex"] if j.get("per_value") else None
+    if j.get("per_value") and not j["moments"] and len(j.get("first") or []) == CARDS_PER_MOMENT \
+            and all(move_by_id(j, f) for f in j["first"]):
+        # v5: moment 1 is the three things for the moment where they have nothing to do (the model's `first`, checked
+        # and repaired in code), wherever on the polygon they were filed; its hidden value is that moment
+        picks = list(j["first"])
+        value = ((j.get("person") or {}).get("idle") or [j["current_vertex"]])[0]
+        card_moves = dict(zip(cards, picks))
+    elif j.get("per_value"):
+        picks = pick_value_moves(j, cluster_by_name(j, j["current_vertex"]))
+        cards = cards[:len(picks)]
+        card_moves = dict(zip(cards, picks))
+    else:
+        card_moves = {n: cluster_by_name(j, n).get("current") for n in cards}
     shown = [mid for mid in card_moves.values() if mid]   # the cards first (the eval reads the first three as the ring)
     m = {
         "number": len(j["moments"]) + 1, "opened": now(), "closed": None,
@@ -1685,6 +2396,7 @@ def start_moment(j: dict, changed: str = "", note: str = "") -> dict:
         "looked": {},                                 # cluster -> moves revealed with "look closer"
         "swaps": [],                                  # a done check swapping the modifying move in: {card, from, to}
         "order": list(j["order"]), "current_vertex": j["current_vertex"],
+        "value": value,                  # v5: the one (hidden) value this moment is about (moment 1: the moment they have nothing to do in)
         "moved_by_user": False,          # did the person move the focus themselves during this moment?
         "reflections": {},               # cluster name -> text
         "transfer": {},                  # cluster name -> True / False: did a moment come up to try it?
@@ -1693,7 +2405,7 @@ def start_moment(j: dict, changed: str = "", note: str = "") -> dict:
         "changed": changed,              # what happened at close (or at open, for the first), in words
         "note": note,                    # the model's note on the reflections, at close
     }
-    for n in cards:
+    for n in ([j["current_vertex"]] if j.get("per_value") else cards):
         if n not in j["explored"]:
             j["explored"].append(n)
     j["moments"].append(m)
@@ -1792,6 +2504,7 @@ def norm_state(answer: str) -> str | None:
         if key in (k, label.lower()):
             return k
     aliases = {"haven't": "new", "havent": "new", "have": "known", "known": "known",
+               "have, but don't really do it": "known",       # v4's labels still work (the CLI, old tests)
                "do": "done", "do it": "done", "done": "done"}   # no yes/no: the question has three answers
     return aliases.get(key) or match_name(key, list(CHECK_LABELS.values())) and norm_state(match_name(key, list(CHECK_LABELS.values())))
 
@@ -1866,7 +2579,7 @@ def modify_move(j: dict, backend, done_id: str) -> dict | None:
         return move_by_id(j, ck["modified_by"])
     c = cluster_of_move(j, done_id)
     others = [move_by_id(j, x) for x in (c["moves"] if c else []) if x != done_id]
-    prompt = fill(PROMPT_MODIFY + PROMPT_MODIFY_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j),
+    prompt = fill(PROMPT_MODIFY + PROMPT_MODIFY_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j), person_note=person_note(j), person_lead=person_note(j, lead=True),
                   when=done["when"], try_=done["try"], why=done["why"], who=done["who"],
                   reflection_prior=ck.get("reflection_prior") or "(they didn't say)",
                   others=" / ".join(f'"{m["try"]}"' for m in others if m) or "(nothing else yet)",
@@ -1907,6 +2620,10 @@ def modify_move(j: dict, backend, done_id: str) -> dict | None:
                 m["swaps"].append({"card": card, "from": done_id, "to": mv["id"], "time": now(), "slot": "looked"})
         if mv["id"] not in m["shown"]:
             m["shown"].append(mv["id"])
+        if j.get("per_value"):   # v5: the swapped-in card gets the same write-up as the others
+            swapped = [card for card, shown_id in m["card_moves"].items() if shown_id == mv["id"]]
+            if swapped:
+                expand_cards(j, backend, m, swapped)
     save_journal(j)
     return mv
 
@@ -1978,7 +2695,7 @@ def generate_more(j: dict, backend, c: dict) -> dict | None:
     """One more move for a cluster, when "look closer" has exhausted it (spec v4 §2.4). Appended to the
     journal and the cluster; the pointer doesn't move."""
     seen = [move_by_id(j, mid) for mid in c["moves"]]
-    prompt = fill(PROMPT_MORE + PROMPT_MORE_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j),
+    prompt = fill(PROMPT_MORE + PROMPT_MORE_FORMAT, activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j), person_note=person_note(j), person_lead=person_note(j, lead=True),
                   value=c["name"], inside=c.get("inside", ""),
                   others=" / ".join(f'"{m["try"]}"' for m in seen if m) or "(nothing yet)",
                   move_json=fill(MOVE_JSON, activity=j["activity"], phases=", ".join(j["phases"]) or "any", ops="|".join(MORE_OPS)))
@@ -2116,14 +2833,17 @@ def build_chat_prompt(j: dict) -> str:
     user_text = " ".join(t["text"].lower() for t in j["chat"] if t["role"] == "user")
     mentioned_far = any(n.lower() in user_text for n in far)
     replies = sum(1 for t in j["chat"] if t["role"] == "assistant")
-    if far and replies < 2 and not mentioned_far:
+    if j.get("per_value"):   # v5: the values are hidden; chat talks only about things to try
+        far_side_rule = ("Never name a value, the polygon or a focus to them; talk only about the things to try and "
+                         "the activity itself.")
+    elif far and replies < 2 and not mentioned_far:
         far_side_rule = (f"End with one short question asking whether any value on the far side of the polygon "
                          f"({', '.join(far)}) catches their interest, even though it isn't near their focus.")
     else:
         far_side_rule = "Don't ask about the far side of the polygon; respond to what they said."
     return fill(
         PROMPT_CHAT + PROMPT_CHAT_FORMAT,
-        activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j), answer=j["answer"], current=j["current_vertex"],
+        activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j), person_note=person_note(j), person_lead=person_note(j, lead=True), answer=j["answer"], current=j["current_vertex"],
         values_list=clusters_text(j, with_user_words=True),
         explored=", ".join(j["explored"]) or "none", starred=", ".join(j["starred"]) or "none",
         far=", ".join(far) or "none", checks_summary=checks_summary(j), moments_summary=moments_summary(j),
@@ -2155,6 +2875,8 @@ def queue_from_update(j: dict, update: dict) -> list[dict]:
     m = current_moment(j)
     if not m or not isinstance(update, dict):
         return []
+    if j.get("per_value"):   # v5: stars, renames and focus moves would show a value's name; only a thing to try is queued
+        update = {"add": update.get("add")} if update.get("add") else {}
     names = [c["name"] for c in j["clusters"]]
     existing = {(q["type"], q.get("value") or q.get("name")) for q in m["queued"]}
     denied = {(q["type"], q.get("value") or q.get("name")) for q in j["denied"]}
@@ -2320,7 +3042,7 @@ def queue_reframe(j: dict, to: str, reason: str, source: str, move_id: str | Non
         log_reframe(j, skip, "skipped", "; ".join(problems))
         print(f"  [warn] reframe to {to!r} not proposed: {'; '.join(problems)}", file=sys.stderr)
         return None
-    text = REFRAME_TEXT.format(to=to, aspect=j["aspect"])
+    text = (REFRAME_TEXT_HIDDEN if j.get("per_value") else REFRAME_TEXT).format(to=to, aspect=j["aspect"])
     q = {"id": f"q{len(m['queued']) + 1}", "type": "reframe", "to": to, "from_aspect": j["aspect"], "reason": reason,
          "text": text, "from": source, "move_id": move_id, "moment": m["number"], "status": "pending", "time": now()}
     m["queued"].append(q)
@@ -2607,8 +3329,10 @@ def close_cards_text(j: dict, m: dict) -> str:
         tq = transfer_question(mv)
         t = m.get("transfer", {}).get(n)
         transfer = "yes" if t is True else "no" if t is False else "(not answered)"
+        label = (f"CARD {i + 1} (value: {m.get('value')}; \"{mv.get('title', '')}\")" if m.get("value")
+                 else f"{'FOCUS' if i == 0 else 'NEXT TO IT'}: {n}")
         parts.append(
-            f"{'FOCUS' if i == 0 else 'NEXT TO IT'}: {n}\n"
+            f"{label}\n"
             + (f"  (They already do \"{short(done.get('try', ''), 80)}\"; the card then showed this instead, a way to do it differently.)\n" if done else "")
             + f"  On the card: when {mv.get('when', '')}; try {mv.get('try', '')}; why {mv.get('why', '')}\n"
             f"  Had they thought of this before? {state}\n"
@@ -2635,11 +3359,12 @@ def close_moment(j: dict, backend) -> dict:
     decisions = {q["id"]: join_or_new(j, backend, q["move"]) for q in kept if q["type"] == "add"}
     slots_from_kept = sum(1 for d in decisions.values() if d[0] is None)
     slots_left = max(0, MAX_SLOT_CHANGES - slots_from_kept)
-    advances = cards_to_advance(j, m)
+    per_value = bool(j.get("per_value"))
+    advances = [] if per_value else cards_to_advance(j, m)   # v5: each moment is a new set of specifics anyway
     moved = m["moved_by_user"] or j["current_vertex"] != m["current_vertex"]
     prompt = fill(
         PROMPT_CLOSE + PROMPT_CLOSE_FORMAT,
-        activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j),
+        activity=j["activity"], aspect=j["aspect"], aspect_note=aspect_note(j), person_note=person_note(j), person_lead=person_note(j, lead=True),
         cards_text=close_cards_text(j, m),
         values_list=clusters_text(j, with_user_words=True),
         starred=", ".join(j["starred"]) or "none", explored=", ".join(j["explored"]) or "none",
@@ -2650,9 +3375,25 @@ def close_moment(j: dict, backend) -> dict:
                                f"moment didn't come up {a['misses']} moments running." for a in advances)),
         slots_left=slots_left,
         next_focus_instruction=("null (they chose their own focus)" if moved else
-                                "the value on the polygon their reflections suggest they should look at next: "
-                                "usually one of the three they tried, or a neighbour of it, whichever their words "
-                                "point at; or null to stay where they are"),
+                                ("the value the next moment should be about: the one that would open up the most of "
+                                 f"{j['activity']} for them now, judged from what they did and wrote. A value that is mostly "
+                                 "a route to what they came in wanting, or that is a part they already take part in "
+                                 "(something they named, or something the activity makes them do anyway), or that "
+                                 "came easily, matters less now; one they haven't touched, that "
+                                 "comes up often and is within reach at their level, matters more. Stay on this value only "
+                                 "if their reflections show there is more there for them right now. Never a value marked "
+                                 "\"comes after\"." if per_value else
+                                 "the value on the polygon their reflections suggest they should look at next: "
+                                 "usually one of the three they tried, or a neighbour of it, whichever their words "
+                                 "point at; or null to stay where they are")),
+        changed_instruction=("two or three sentences to them, in the second person and plain words, on what the next "
+                             "things to try build on, quoting their own words where that's the reason. Don't name any "
+                             "value, the polygon or a focus: they only ever see things to try." if per_value else
+                             "two to four sentences to them, in the second person, saying what changes and why, quoting "
+                             "their own words where that's the reason. Where a card's moment came up (or didn't), say so: "
+                             "\"Focus moves to X: it's where a moment came up, and you wrote ...\". If nothing changes but "
+                             "the focus, say that."),
+        hidden_rule=("\nThe values are for you; in \"changed\" and \"note\", never name one." if per_value else ""),
     )
     data, raw = ask_json(backend, prompt, "close", 3000)
     if not isinstance(data, dict):
@@ -2765,17 +3506,26 @@ def close_moment(j: dict, backend) -> dict:
 
     m["closed"] = now()
     m["applied"] = applied
-    m["changed"] = str(data.get("changed") or "").strip() or _changed_text(applied)
-    code_decided = [a for a in applied if a["type"] in ("add", "advance")]   # outcomes the model couldn't know
+    m["changed"] = str(data.get("changed") or "").strip() or (
+        "The next three things build on what you wrote." if per_value else _changed_text(applied))
+    code_decided = [] if per_value else [a for a in applied if a["type"] in ("add", "advance")]   # outcomes the model couldn't know
     if data.get("changed") and code_decided:
         extra = _changed_text(code_decided)
         if extra not in m["changed"]:
             m["changed"] += " " + extra
     m["note"] = str(data.get("note") or "").strip()
+    level = str(data.get("level") or "").strip()
+    if level and level.lower() not in ("null", "none") and level != (j.get("person") or {}).get("level"):
+        j.setdefault("person", {})["level"] = level        # v5: the level guess moves only when a reflection shows it
+        j.setdefault("level_history", []).append({"moment": m["number"], "level": level, "from": "close", "time": now()})
     m["prompt"] = prompt
     m["raw"] = raw
 
+    if per_value:
+        top_up_value(j, backend, cluster_by_name(j, j["current_vertex"]))
     nxt = start_moment(j, changed=m["changed"], note=m["note"])
+    if per_value:
+        expand_cards(j, backend, nxt)
     for q in rolled:
         q["id"] = f"q{len(nxt['queued']) + 1}"
         q["from"] = "rolled"
@@ -2853,13 +3603,102 @@ def check_line(j: dict, mv: dict | None) -> str:
     return s
 
 
+def try_lines(text: str) -> list[str]:
+    """A "try" as its steps (v5: it may be 2-3 short steps, on separate lines or numbered inline); one item if it's one."""
+    t = str(text or "").strip()
+    parts = re.split(r"\n+|(?:^|\s)(?=\d[.)]\s)", t)
+    steps = [re.sub(r"^\s*(?:\d[.)]|[-*•])\s*", "", x).strip() for x in parts]
+    steps = [x for x in steps if x]
+    return steps if len(steps) > 1 else [t]
+
+
 def move_lines(mv: dict) -> list[str]:
-    return [f"**When** {mv['when']}", f"**Try** {mv['try']}", f"**Why** {mv['why']}"]
+    steps = try_lines(mv["try"])
+    tr = ("**Try**\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if len(steps) > 1 else f"**Try** {mv['try']}"
+    return [f"**When** {mv['when']}", tr, f"**Why** {mv['why']}"]
+
+
+def card_title(mv: dict | None) -> str:
+    """v5: a card's heading: the write-up's title, else the action's short name, else the start of its try."""
+    mv = mv or {}
+    return ((mv.get("detail") or {}).get("title") or mv.get("title") or short(mv.get("try", ""), 50)).strip()
+
+
+def detail_lines(mv: dict) -> list[str]:
+    """v5: a card written up the way the 10/24 ChatGPT reply was; falls back to when / try / why."""
+    d = mv.get("detail")
+    if not d:
+        return move_lines(mv)
+    out = []
+    if d.get("builds_on"):
+        out.append(f"*{d['builds_on']}*")
+    scene = d.get("scene") or d.get("situation") or []
+    if scene:
+        first, rest = scene[0], scene[1:]
+        block = "**The situation**\n\n" + first + ("\n\n" + "\n".join(f"- {x}" for x in rest) if rest else "")
+        if d.get("normally"):
+            block += "\n\n" + d["normally"]
+        out.append(block)
+    block = "**What to try**\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(d["steps"], 1))
+    called = d.get("called") or (f"This is called a {d['term']['name']}: {d['term']['means']}" if (d.get("term") or {}).get("means") else "")
+    if called:
+        block += "\n\n" + called
+    if d.get("enough"):
+        block += "\n\n" + d["enough"]
+    out.append(block)
+    block = "**Why it works**\n" + "\n".join(f"- {x}" for x in d["why"])
+    if d.get("key"):
+        block += f"\n\n**{d['key']}**"
+    out.append(block)
+    return out
+
+
+def words_so_far(j: dict) -> list[dict]:
+    """v5: every name a card has given so far ({"name", "means"}), oldest first, for the page's "Words so far"."""
+    out, seen = [], set()
+    for m in j["moments"]:
+        for mid in m.get("shown", []):
+            mv = move_by_id(j, mid) or {}
+            d = mv.get("detail") or {}
+            called = d.get("called") or (f"This is called a {d['term']['name']}: {d['term']['means']}" if (d.get("term") or {}).get("means") else "")
+            name = called_name(called) or (mv.get("term") if called else "")
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append({"name": name, "means": called})
+    return out
+
+
+def detail_more_lines(mv: dict) -> list[str]:
+    d = mv.get("detail") or {}
+    out = []
+    if d.get("experiment"):
+        out.append("**What to experiment with**\n" + "\n".join(f"- {x}" for x in d["experiment"]))
+    if d.get("watch"):
+        out.append(f"**One thing to watch.** {d['watch']}")
+    return out
 
 
 def card_markdown(j: dict, name: str, heading: str, with_reflection: bool = True) -> str:
     c = cluster_by_name(j, name)
     mv = card_move(j, name)
+    if c is None and j.get("per_value"):   # v5: a slot card; no value name anywhere
+        m = current_moment(j)
+        out = [f"**{heading} · {card_title(mv)}**"]
+        if mv:
+            of = (j["checks"].get(mv["id"]) or {}).get("of")
+            done = move_by_id(j, of) if of else None
+            if done:
+                out.append(f"✓ *You already do:* {card_title(done)}")
+            out += detail_lines(mv) + detail_more_lines(mv)
+            line = check_line(j, mv)
+            if line:
+                out.append(line)
+        if with_reflection and m and name in m["cards"]:
+            t = m.get("transfer", {}).get(name)
+            out.append(f"*{transfer_question(mv)}* {'Yes' if t is True else 'No' if t is False else '(not answered yet)'}")
+            r = m["reflections"].get(name)
+            out.append(f"*Your reflection:* {r}" if r else "*Your reflection:* (after you've tried this, reflect on what happened)")
+        return "\n\n".join(out)
     star = " ★" if name in j["starred"] else ""
     title = display_name(c) + (f" (was: {c['name']})" if c.get("user_name") else "")
     out = [f"**{heading} · {title}{star}**" + (" · comes after" if c.get("later") else "")]
@@ -2895,6 +3734,8 @@ def cards_markdown(j: dict) -> str:
     """The focus card, the two neighbours, and the two further around, as Markdown."""
     m = current_moment(j)
     cards = m["cards"] if m else moment_cards(j)
+    if j.get("per_value"):
+        return "\n\n---\n\n".join(card_markdown(j, n, f"Try {i}") for i, n in enumerate(cards, 1))
     parts = [card_markdown(j, cards[0], "Your focus"),
              card_markdown(j, cards[1], "Next to you"), card_markdown(j, cards[2], "Next to you")]
     for n in moment_fold(j, m):
@@ -2921,7 +3762,8 @@ def moments_markdown(j: dict) -> str:
     parts = []
     for m in j["moments"]:
         state = "open" if m["closed"] is None else f"closed {m['closed'][:10]}"
-        parts.append(f"### Moment {m['number']} · {state} · focus {m['current_vertex']}")
+        parts.append(f"### Moment {m['number']} · {state} · focus {m['current_vertex']}"
+                     + (" (hidden from them)" if m.get("value") else ""))
         if m.get("changed"):
             parts.append(m["changed"])
         for n in m["cards"]:
@@ -2944,7 +3786,8 @@ def journal_markdown(j: dict) -> str:
     m = current_moment(j)
     for_now = " (for now)" if aspect_note(j) else ""
     head = f"# {j['activity']} · {j['aspect']}{for_now} · Moment {m['number'] if m else len(j['moments'])}"
-    return "\n\n".join(x for x in [head, cards_markdown(j), queued_markdown(j), j["message"], "## Moments", moments_markdown(j)] if x)
+    message = "" if j.get("per_value") else j["message"]   # v5: the message talks about values; it stays in journal.json
+    return "\n\n".join(x for x in [head, cards_markdown(j), queued_markdown(j), message, "## Moments", moments_markdown(j)] if x)
 
 
 def save_journal(j: dict) -> Path:
@@ -2978,7 +3821,8 @@ def load_journal(path: str | Path) -> dict:
     j["dir"] = str(path.parent)
     for key, default in (("explored", []), ("starred", []), ("moments", []), ("chat", []), ("denied", []),
                          ("moves", []), ("clusters", []), ("retired", []), ("phases", []), ("first", []),
-                         ("checks", {}), ("reframes", []), ("aspect_history", []), ("prompts", {}), ("raw", {})):
+                         ("checks", {}), ("reframes", []), ("aspect_history", []), ("prompts", {}), ("raw", {}),
+                         ("person", {}), ("level_history", [])):
         j.setdefault(key, default)
     j.setdefault("aspect_cluster", j.get("current_vertex", ""))
     for c in j["clusters"]:
@@ -3272,7 +4116,7 @@ def chat_loop(j: dict, backend, open_images: bool) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Dialectical activity value search (v4: moves)")
+    ap = argparse.ArgumentParser(description="Dialectical activity value search (v5: v4 + who you are)")
     ap.add_argument("--backend", choices=["claude", "local", "mock"], default=os.getenv("LLM_BACKEND", "claude"))
     ap.add_argument("--model", help="model for the participant-facing steps (and hidden steps unless --hidden-model)")
     ap.add_argument("--hidden-model", help="optional cheaper/faster model for the hidden steps")
@@ -3307,8 +4151,13 @@ def main() -> None:
             activity = input("\nWhat's the activity or hobby?\n> ").strip()
         while not aspect:
             aspect = input(f"\nWhat's one thing you want to get better at in {activity}?\n> ").strip()
+        person = read_person(hidden_llm, answer, activity, aspect)
+        if person["questions"]:
+            qa = [{"q": q, "a": (input(f"\n{q}\n> ") if not args.answer else "").strip()} for q in person["questions"]]
+            person = read_person(hidden_llm, answer, activity, aspect, qa)
+            person["questions"] = [x["q"] for x in qa]
         print("\nThinking about what else this activity might hold for you…", flush=True)
-        j = open_journal(args.backend, final_llm, hidden_llm, answer, activity, aspect, args.out, args.order)
+        j = open_journal(args.backend, final_llm, hidden_llm, answer, activity, aspect, args.out, args.order, person=person)
         print()
         show_markdown(j["message"])
 
@@ -3413,6 +4262,22 @@ def _mock_example(prompt: str) -> str:
             f"that only show up when nobody is keeping score, and the people they do it with.")
 
 
+def _mock_person(prompt: str) -> str:
+    """PROMPT PERSON on the mock: a short answer gets two short questions; with answers (or a long answer) it's enough.
+    What they already do is the aspect plus anything they answered, so the p-id targets path runs."""
+    m = re.search(r'Their answer:\n"""(.*?)"""', prompt, flags=re.S)
+    answer = (m.group(1) if m else "").strip()
+    aspect = (re.search(r"only talks about (.+?) is usually new", prompt) or [None, "it"])[1]
+    answered = re.findall(r"^A: (.+)$", prompt, flags=re.M)
+    answered = [a for a in answered if a.strip() and a.strip() != "(skipped)"]
+    enough = bool(re.search(r"^They also answered:", prompt, flags=re.M)) or len(answer.split()) >= 30
+    return json.dumps({"level": "probably new to it", "evidence": answer[:60], "does": [aspect] + answered[:2],
+                       "defaults": ["take the turn when it comes round"], "idle": ["when the turn is someone else's"],
+                       "context": answered[0] if answered else "", "enough": enough,
+                       "questions": [] if enough else ["How long have you been doing it, and how often?",
+                                                       "Who do you usually do it with?"]})
+
+
 def _mock_moves(prompt: str) -> str:
     """22 moves templated on the two words in PROMPT MOVES. The substitute about the aspect is among `first`
     when the person's answer says 'get better at', so the reframe path is exercised."""
@@ -3425,7 +4290,55 @@ def _mock_moves(prompt: str) -> str:
                       "why": why.format(aspect=aspect, activity=activity), "kind": kind, "who": who, "phase": _MOCK_PHASES[ph],
                       "op": op, "targets": targets, "after": after, "to": to})
     first = ["m03", "m04", "m10"] if "get better at" in answer else ["m04", "m10", "m18"]
+    if '"values": [{"name"' in prompt:   # v5: PROMPT MOVES VALUES, the same moves under eight values of three
+        extra = [("m23", "When the pace drops and nobody moves", "Be the one who starts it again: ask for it, or move first.",
+                  "Somebody has to restart things; it's usually the person who noticed the lull.", "do", "the group", 1),
+                 ("m24", "When it's over and people start drifting off", "Thank the one you were up against by name.",
+                  "The people you're up against are why there's anything to do at all; regulars know each other's names.", "be", "the other side", 3)]
+        for mid, when, try_, why, kind, who, ph in extra:
+            moves.append({"id": mid, "when": when, "try": try_, "why": why, "kind": kind, "who": who,
+                          "phase": _MOCK_PHASES[ph], "op": "extend", "targets": None, "after": None, "to": None})
+        by_id = {mv["id"]: mv for mv in moves}
+        names = [aspect[:1].upper() + aspect[1:], "Space", "Helping a friend", "Calling it", "The other side", "Pace",
+                 "How you carry yourself", "After it ends"]
+        ids = [["m01", "m02", "m03"], ["m04", "m05", "m06"], ["m07", "m08", "m09"], ["m10", "m11", "m12"],
+               ["m13", "m14", "m15"], ["m16", "m17", "m23"], ["m18", "m19", "m20"], ["m21", "m22", "m24"]]
+        tags = {names[0]: "goal", "Space": "gap", "Helping a friend": "gap", "Calling it": "gap", "The other side": "already",
+                "Pace": "other", "How you carry yourself": "other", "After it ends": "other"}
+        values = []
+        for name, group in zip(names, ids):
+            vm = []
+            for mid in group:
+                mv = dict(by_id[mid])
+                mv["title"] = " ".join(mv["try"].split()[:4]).rstrip(",.;:")
+                mv["term"] = {"m07": "the wall", "m10": "the call", "m09": "the hand-on"}.get(mid, "")
+                if len(mv["when"].split()) < WHEN_MIN_WORDS:   # a moment, not a category
+                    mv["when"] = mv["when"].rstrip(".") + ", with the others close by and the next turn about to start"
+                vm.append(mv)
+            for mv in vm:
+                mv["for_whom"] = "other" if mv["id"] in ("m05", "m07", "m08", "m09", "m19") else "self"
+            values.append({"name": name, "for_them": tags[name], "moves": vm})
+        first = ["m05", "m07", "m10"]   # two things to do, one for someone else, all from gap values
+        return json.dumps({"phases": _MOCK_PHASES, "values": values, "first": first})
     return json.dumps({"phases": _MOCK_PHASES, "moves": moves, "first": first})
+
+
+def _mock_expand(prompt: str) -> str:
+    """v5 PROMPT EXPAND on the mock: each card written up from its own when / try / why, so it knows no activity."""
+    cards = []
+    for mid, title, term, when, try_, why in re.findall(r'^- id (\S+): "(.*?)" \| term (.*?) \| when (.*?) \| try (.*?) \| why (.*?)$', prompt, flags=re.M):
+        term = "" if term == "(none given)" else term
+        cards.append({"id": mid, "title": title,
+                      "called": f"This is called {term}: when you {try_[:1].lower() + try_[1:].rstrip('.')}." if term else "", "builds_on": "You already know the moment this comes up in.",
+                      "scene": ["Imagine you're in the middle of it with two others.", when.rstrip(".") + ".",
+                                "The one beside you is closest; the other is across from you."],
+                      "normally": "Normally, you might wait to see what the one beside you does.",
+                      "steps": ["Wait for that moment.", try_, "Watch what the others do next."],
+                      "enough": "You don't need it to work for this to be useful.", "why": [why],
+                      "key": "You're acting on the moment instead of waiting for it.",
+                      "experiment": ["Try it when the other one is closer instead.", "Try it a beat earlier than feels natural."],
+                      "watch": ""})
+    return json.dumps({"cards": cards})
 
 
 _GENERIC = {"someone", "anyone", "everyone", "something", "anything", "nothing", "else", "about", "before", "after",
@@ -3493,8 +4406,11 @@ def _mock_name(prompt: str) -> str:
 
 def _mock_more(prompt: str) -> str:
     value, _ = _two_words(prompt, r"polygon of values: (.+?)\. ", r"$^")
+    seen = re.search(r"They have already seen these things to try there: (.*)", prompt)
+    k = len(re.findall(r'"[^"]+"', seen.group(1))) if seen else 0
+    beat = ["one beat", "two beats", "a breath", "a moment", "half a beat", "a little", "a step", "a second"][k % 8]
     return json.dumps({"when": f"When you find yourself drifting out of {value.lower()}",
-                       "try": "Stay in it one beat longer than feels natural and see what the others do with the room you leave.",
+                       "try": f"Stay in it {beat} longer than feels natural and see what the others do with the room you leave.",
                        "why": "Most of what there is to see here shows up a moment after you'd normally have moved on.",
                        "kind": "notice", "who": "the group", "phase": _MOCK_PHASES[1], "op": "extend"})
 
@@ -3557,6 +4473,22 @@ def _mock_close(prompt: str) -> str:
     """Read the reflections out of the prompt: star what was liked, move the focus if the model may, propose a
     reframe when a reflection says 'work on X for now'."""
     refl = re.findall(r'^(FOCUS|NEXT TO IT): (.+?)\n.*?Their reflection: """(.*?)"""', prompt, flags=re.M | re.S)
+    if not refl and re.search(r"^CARD 1 \(value: ", prompt, flags=re.M):   # v5: one value per moment
+        cards = re.findall(r'^CARD \d+ \(value: (.+?); .*?Their reflection: """(.*?)"""', prompt, flags=re.M | re.S)
+        listed = re.findall(r"^\d+\. (.+?): ", prompt, flags=re.M)
+        explored = re.search(r"Explored so far: (.*?)\.\n", prompt)
+        seen = [x.strip() for x in explored.group(1).split(",")] if explored else []
+        nxt = next((n for n in listed if n not in seen and "(comes after)" not in n), None)
+        star = [cards[0][0]] if any(re.search(r"\b(liked|loved|resonat\w*|more of)\b", t, re.I) for _, t in cards) else []
+        reframe = None
+        for _, text in cards:
+            rm = re.search(r"work on (.+?) for now", text, re.I)
+            if rm:
+                reframe = {"to": rm.group(1).strip(), "reason": "you said you'd rather work on it for now"}
+                break
+        return json.dumps({"next_focus": None if "null (they chose" in prompt else nxt, "star": star, "add": [],
+                           "reframe": reframe, "changed": "The next three things build on what you wrote last time.",
+                           "note": "What you wrote is mostly about what happened around you, not about you."})
     aspect_m = re.search(r"wanting to get better at (.+?)(?:\)| \(for now)", prompt)
     aspect = aspect_m.group(1) if aspect_m else "it"
     star = [name for _, name, text in refl if re.search(r"\b(liked|loved|resonat\w*|more of)\b", text, re.I)]
@@ -3587,7 +4519,24 @@ def _mock_reorder(prompt: str) -> str:
     return "<polygon>\n" + json.dumps({"order": names}) + "\n</polygon>"
 
 
+def _mock_first(prompt: str) -> str:
+    """PROMPT FIRST on the mock: the ids marked 'nothing to do here yet' that are things to do, one for someone else first."""
+    ids = re.findall(r"^  - (m\d+): .*?\| (\w+), (for someone else|for themselves)$", prompt, flags=re.M)
+    gap_block = re.findall(r"^(.+?) \(nothing to do here yet\):\n((?:  - .*\n?)+)", prompt, flags=re.M)
+    gap_ids = {i for _, block in gap_block for i in re.findall(r"^  - (m\d+):", block, flags=re.M)}
+    other = [i for i, k, w in ids if i in gap_ids and k == "do" and w == "for someone else"]
+    mine = [i for i, k, w in ids if i in gap_ids and k == "do" and w == "for themselves"]
+    rest = [i for i, k, w in ids if i in gap_ids]
+    out = []
+    for i in other[:1] + mine + other[1:] + rest:
+        if i not in out:
+            out.append(i)
+    return json.dumps({"first": out[:3], "why": "These three give them something to do in the moment they wait through now."})
+
+
 MOCK_REPLIES = {
+    "person": _mock_person,
+    "first": _mock_first,
     "extract": _mock_extract,
     "example": _mock_example,
     "moves": _mock_moves,
@@ -3596,6 +4545,7 @@ MOCK_REPLIES = {
     "modify": _mock_modify,
     "chat": _mock_chat,
     "close": _mock_close,
+    "expand": _mock_expand,
     "reorder": _mock_reorder,
 }
 

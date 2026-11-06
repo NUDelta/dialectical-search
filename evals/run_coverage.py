@@ -110,7 +110,7 @@ def moves_from_journal(j: dict) -> tuple[list[dict], list[dict], list[dict]]:
                 shown_ids.append(mid)
     first = j["moments"][0] if j["moments"] else {}
     ring_ids = (first.get("shown") or list(first.get("card_moves", {}).values()))[:3]
-    return [by_id[i] for i in shown_ids], [by_id[i] for i in ring_ids if i in by_id], list(j["moves"])
+    return [by_id[i] for i in shown_ids], [by_id[i] for i in ring_ids if i in by_id], [m for m in j["moves"] if m.get("from") != "person"]
 
 
 # ---- judges ------------------------------------------------------------------------------

@@ -18,6 +18,10 @@ import pytest
 
 import value_search as vs
 
+# Most tests below exercise v4's moment (the focus and its two neighbours), which v4 journals and per_value=False still
+# use. New journals default to one value per moment (v5); the tests at the end pass per_value=True for that.
+vs.PER_VALUE = False
+
 
 # ---- helpers ----------------------------------------------------------------------------
 def test_fill_only_replaces_known_names():
@@ -153,16 +157,16 @@ def test_move_problems_passes_a_good_list_and_names_each_problem():
     assert '"kind" must be' in text and 'm11 has no "when"' in text
     assert '"first" must name' in text and "circle" in text
     assert "m14 has \"op\": \"extend\" and shouldn't carry targets" in text and 'm15: "phase" must be' in text
-    assert "moves about timing itself" not in text  # four targets: aspect (m01-m03, m14) is inside 3-5
+    assert "moves about something they already do" not in text  # four targets: aspect (m01-m03, m14) is inside 3-5
     few = vs.move_problems(_good_list(10), ["m01", "m02", "m03"], ["a", "b", "c"], "timing")
     assert any("10 moves (I want 20-30)" in p for p in few)
     phases = ["the start", "the middle", "the end"]
     none = vs.move_problems([_mv(f"m{i:02d}") for i in range(1, 23)], ["m01", "m02", "m03"], phases, "timing")
-    assert none == ['0 moves about timing itself with "targets": "aspect" (I want 3-5)']
-    six = _good_list()
-    for i in (3, 4, 5):
-        six[i].update(op="condition", targets="aspect", after=None)
-    assert vs.move_problems(six, ["m01", "m02", "m03"], phases, "timing") == ['6 moves about timing itself with "targets": "aspect" (I want 3-5)']
+    assert none == ['0 moves about something they already do, with "targets" (I want 3-6)']
+    seven = _good_list()
+    for i in (3, 4, 5, 6):
+        seven[i].update(op="condition", targets="aspect", after=None)
+    assert vs.move_problems(seven, ["m01", "m02", "m03"], phases, "timing") == ['7 moves about something they already do, with "targets" (I want 3-6)']
     five = _good_list()
     for i in (3, 4):
         five[i].update(op="condition", targets="aspect", after=None)
@@ -502,16 +506,21 @@ def test_open_journal_builds_a_complete_state(journal):
     j, llm = journal
     names = [c["name"] for c in j["clusters"]]
     assert vs.CLUSTERS_RANGE[0] <= len(names) <= vs.CLUSTERS_RANGE[1] and sorted(j["order"]) == sorted(names)
-    assert j["version"] == 4 and j["order_mode"] == "embed" and 20 <= len(j["moves"]) <= 30
-    assert j["current_vertex"] == j["aspect_cluster"] == "Grip strength"   # the aspect cluster carries the person's word
+    assert j["version"] == 5 and j["order_mode"] == "embed" and 20 <= len(vs.polygon_moves(j)) <= 30
+    assert j["aspect_cluster"] == "Grip strength"   # the aspect cluster carries the person's word
+    # v5: the first focus is the cluster holding the first "say this first" move that isn't about the aspect
+    lead = next(f for f in j["first"] if vs.move_by_id(j, f)["targets"] != "aspect")
+    assert lead in vs.cluster_by_name(j, j["current_vertex"])["moves"] and j["current_vertex"] != j["aspect_cluster"]
     assert 3 <= sum(1 for m in j["moves"] if m["targets"] == "aspect") <= 5
     assert all(c["moves"] and c["current"] in c["moves"] and c["inside"] and c["find"] for c in j["clusters"])
-    assert sorted(mid for c in j["clusters"] for mid in c["moves"]) == sorted(m["id"] for m in j["moves"])
-    assert all(m["kind"] in vs.KINDS and m["who"] in vs.WHO and m["op"] in vs.OPS and m["state"] == "unchecked" for m in j["moves"])
-    assert not any(vs.TAG_WORDS.search(m[k]) for m in j["moves"] for k in ("when", "try", "why"))
+    assert sorted(mid for c in j["clusters"] for mid in c["moves"]) == sorted(m["id"] for m in vs.polygon_moves(j))
+    assert all(m["kind"] in vs.KINDS and m["who"] in vs.WHO and m["op"] in vs.OPS and m["state"] == "unchecked" for m in vs.polygon_moves(j))
+    assert not any(vs.TAG_WORDS.search(m[k]) for m in vs.polygon_moves(j) for k in ("when", "try", "why"))
+    known = vs.known_moves(j)   # what they said they do (p1), then what the activity makes them do anyway (p2)
+    assert [k["id"] for k in known] == ["p1", "p2"] and all(k["state"] == "done" for k in known) and known[1]["default"]
     assert len(j["phases"]) == 4 and len(j["first"]) == 3 and j["message"].startswith("## Your goal")
     m = vs.current_moment(j)
-    assert m and m["number"] == 1 and m["cards"] == vs.moment_cards(j) and m["cards"][0] == "Grip strength"
+    assert m and m["number"] == 1 and m["cards"] == vs.moment_cards(j) and m["cards"][0] == j["current_vertex"]
     assert set(m["cards"]) <= set(j["explored"]) and m["shown"][:3] == [m["card_moves"][n] for n in m["cards"]]
     hops = vs.hops_from(j["order"], j["current_vertex"])
     assert m["shown"][3:] == [vs.cluster_by_name(j, n)["current"] for n in j["order"] if hops[n] == 2]   # the fold is shown too
@@ -526,7 +535,7 @@ def test_open_journal_builds_a_complete_state(journal):
     md = vs.cards_markdown(j)
     assert "**When**" in md and "**Try**" in md and "**Why**" in md and "Further around" in md
     assert not vs.TAG_WORDS.search(md)
-    assert llm.calls == {"example": 1, "moves": 1, "name": 1}
+    assert llm.calls == {"person": 1, "example": 1, "moves": 1, "name": 1}
 
 
 class _ModelPointsElsewhere(vs.MockBackend):
@@ -548,11 +557,11 @@ def test_open_journal_with_the_models_own_grouping(tmp_path):
     llm = _ModelPointsElsewhere()
     j = vs.open_journal("mock", llm, llm, "x", "the activity", "timing", out=str(tmp_path), order_mode="model")
     assert j["order_mode"] == "model" and vs.CLUSTERS_RANGE[0] <= len(j["clusters"]) <= vs.CLUSTERS_RANGE[1]
-    assert sorted(mid for c in j["clusters"] for mid in c["moves"]) == sorted(m["id"] for m in j["moves"])
+    assert sorted(mid for c in j["clusters"] for mid in c["moves"]) == sorted(m["id"] for m in vs.polygon_moves(j))
     aspect_moves = {m["id"] for m in j["moves"] if m["targets"] == "aspect"}
-    focus = vs.cluster_by_name(j, j["current_vertex"])
-    assert aspect_moves & set(focus["moves"]) and j["aspect_history"][0]["how"] == "targets"
-    assert j["current_vertex"] == j["aspect_cluster"] == "Timing"
+    aspect_c = vs.cluster_by_name(j, j["aspect_cluster"])
+    assert aspect_moves & set(aspect_c["moves"]) and j["aspect_history"][0]["how"] == "targets"
+    assert j["aspect_cluster"] == "Timing" and j["current_vertex"] == vs.first_focus(j)
     assert "to be grouped into" in j["prompts"]["name"][0] and llm.calls["name"] == 1
 
 
@@ -599,7 +608,7 @@ def test_chat_queues_a_move_and_never_applies(journal):
     _, again = vs.chat_turn(j, llm, "teaching someone again was great")
     assert again == []                                     # nor the same move
     p = vs.build_chat_prompt(j)
-    assert "on its card: when" in p and "Their focus right now is Grip strength." in p
+    assert "on its card: when" in p and f"Their focus right now is {j['current_vertex']}." in p
 
 
 def test_chat_add_must_pass_the_move_rule(journal):
@@ -615,6 +624,7 @@ def test_chat_add_must_pass_the_move_rule(journal):
 
 def test_keep_deny_and_focus_now(journal):
     j, llm = journal
+    start = j["current_vertex"]
     _, (q_add,) = vs.chat_turn(j, llm, "teaching someone was great")
     _, (q_star,) = vs.chat_turn(j, llm, "it resonates")
     _, (q_focus,) = vs.chat_turn(j, llm, "I want to focus on something else")
@@ -622,9 +632,9 @@ def test_keep_deny_and_focus_now(journal):
     vs.decide_queued(j, q_star["id"], False)
     assert q_add["status"] == "kept" and q_star["status"] == "denied"
     assert j["denied"][0]["value"] == q_star["value"]
-    assert j["current_vertex"] == "Grip strength"
+    assert j["current_vertex"] == start
     vs.decide_queued(j, q_focus["id"], True)
-    assert q_focus["status"] == "applied" and j["current_vertex"] == q_focus["value"] != "Grip strength"
+    assert q_focus["status"] == "applied" and j["current_vertex"] == q_focus["value"] != start
     assert vs.current_moment(j)["moved_by_user"] is True
     _, again = vs.chat_turn(j, llm, "it resonates")
     assert again == []                                     # a denied change isn't re-queued this moment
@@ -919,7 +929,7 @@ def test_reload_and_list(journal):
     again = vs.load_journal(Path(j["dir"]) / "journal.json")
     assert again["chat"] == j["chat"] and again["moments"] == j["moments"] and again["clusters"] == j["clusters"]
     found = vs.list_journals(Path(j["dir"]).parent)
-    assert found[0]["dir"] == j["dir"] and "1 of 3" in found[0]["state"] and found[0]["version"] == 4
+    assert found[0]["dir"] == j["dir"] and "1 of 3" in found[0]["state"] and found[0]["version"] == 5
 
 
 def test_v3_journals_are_listed_but_flagged(tmp_path):
@@ -1147,7 +1157,7 @@ def test_a_do_it_card_carries_the_persons_answer_to_the_page_and_the_prompts(jou
     new = vs.set_reflection_prior(j, done["id"], "PRIOR-MARKER every time", llm)
     assert new and vs.card_move(j, focus) is new
     md = vs.card_markdown(j, focus, "Your focus")
-    assert "*Thought of this before?* Do it" in md and "What it's been like:* PRIOR-MARKER" in md and "Haven't" not in md
+    assert f"*Thought of this before?* {vs.CHECK_LABELS['done']}" in md and "What it's been like:* PRIOR-MARKER" in md and vs.CHECK_LABELS['new'] not in md
     assert f"You already do:* {done['try']}" in md
     summary = vs.checks_summary(j)
     assert "hadn't thought of what's on the card" not in summary and "PRIOR-MARKER" in summary and "a way to do it differently" in summary
@@ -1160,7 +1170,7 @@ def test_a_do_it_card_carries_the_persons_answer_to_the_page_and_the_prompts(jou
     assert "PRIOR-MARKER" in closed["prompt"]
     # the next moment still shows whose answer it was, with no swaps list to lean on
     md2 = vs.card_markdown(j, focus, "x") if focus in vs.current_moment(j)["cards"] else vs.card_markdown(j, focus, "x", with_reflection=False)
-    assert "*Thought of this before?* Do it" in md2
+    assert f"*Thought of this before?* {vs.CHECK_LABELS['done']}" in md2
 
 
 # ---- reframe: a queued change on the goal (stage 3) -----------------------------------------
@@ -1533,7 +1543,8 @@ def test_mock_extract_reads_the_answer():
 
 
 def test_page_renders_with_the_mock(tmp_path, monkeypatch):
-    """The website, driven headlessly: pick the mock, answer, Search; the page shows three cards."""
+    """The website, driven headlessly (v5): answer, two short questions, then three written-up things to try from one
+    hidden value. No polygon, no focus bar, no value names on the page."""
     from streamlit.testing.v1 import AppTest
 
     monkeypatch.setenv("JOURNALS_DIR", str(tmp_path))
@@ -1543,25 +1554,409 @@ def test_page_renders_with_the_mock(tmp_path, monkeypatch):
     at.text_area[0].set_value("I'm getting into bouldering and want stronger fingers").run()
     at.button[0].click().run()
     at.run()
+    # v5: a short answer gets one or two short questions before the journal opens
+    assert [t.label for t in at.text_input if t.label.endswith("?")] and not (Path(tmp_path) / "bouldering").exists()
+    qs = [t for t in at.text_input if t.label.endswith("?")]
+    qs[0].set_value("a few weeks, twice a week")
+    next(b for b in at.button if b.label == "Continue").click().run()
+    assert not at.exception
+    j = vs.load_journal(Path(tmp_path) / "bouldering")
+    assert j["per_value"] and j["person"]["qa"][0]["a"] == "a few weeks, twice a week" and j["person"]["qa"][1]["a"] == ""
+    assert "a few weeks, twice a week" in j["prompts"]["moves"]       # their answer reaches PROMPT MOVES
+    m = vs.current_moment(j)
+    body = " ".join(x.value for x in at.main.markdown)
+    assert "**What to try**" in body and "**Why it works**" in body and "**The situation**" in body
+    assert all(f"{i}. {vs.card_title(vs.card_move(j, n))}" in body for i, n in enumerate(m["cards"], 1))
+    for c in j["clusters"]:                                     # the values stay hidden
+        assert f"#### {c['name']}" not in body and f"{c['name']} ·" not in body
+    assert "polygon" not in body.lower() and "focus" not in body.lower()
+    assert not at.get("segmented_control") and not at.main.get("imgs")
+    assert not vs.TAG_WORDS.search(body)
+    assert [e.label for e in at.main.expander].count("What to experiment with") == 3
+    assert vs.CHECK_QUESTION in [r.label for r in at.radio]
+    assert not at.main.text_area                              # no reflection box before the check
+    mid = vs.card_move(j, m["cards"][0])["id"]
+    at.session_state["pending_check"] = (mid, "Haven't")
+    at.run()
+    assert not at.exception and len(at.main.text_area) == 1     # the first card's box opened
+    assert any(vs.transfer_question(vs.move_by_id(j, mid)) == r.label for r in at.radio)
+    j = vs.load_journal(Path(tmp_path) / "bouldering")
+    assert j["checks"][mid]["state"] == "new"
+
+
+def test_v4_page_still_renders_a_v4_journal(tmp_path, monkeypatch):
+    """A journal made with the v4 moment (per_value False) still opens on the v4 page: focus bar, polygon, look closer."""
+    from streamlit.testing.v1 import AppTest
+
+    llm = vs.MockBackend()
+    j = vs.open_journal("mock", llm, llm, "I'm getting into bouldering and want stronger fingers", "bouldering",
+                        "stronger fingers", out=str(tmp_path), per_value=False)
+    monkeypatch.setenv("JOURNALS_DIR", str(tmp_path))
+    at = AppTest.from_file("app.py", default_timeout=120)
+    at.run()
+    at.sidebar.radio[0].set_value("Mock (no model, for testing)").run()
+    next(r for r in at.sidebar.radio if r.label == "Open").set_value(j["dir"]).run()
     assert not at.exception
     body = " ".join(x.value for x in at.markdown)
-    assert "Focus · Stronger fingers" in body and "**When**" in body and "**Try**" in body and "**Why**" in body
-    assert not vs.TAG_WORDS.search(body)
-    assert "Have you thought of this before?" in [s.label for s in at.get("segmented_control")]
-    assert not at.main.text_area                              # no reflection box before the check
-    j = vs.load_journal(Path(tmp_path) / "bouldering")
+    assert "Focus ·" in body and "**When**" in body and "**Try**" in body and "**Why**" in body
     mid = vs.card_move(j, vs.current_moment(j)["cards"][0])["id"]
     at.session_state["pending_check"] = (mid, "Haven't")
     at.run()
-    assert not at.exception and len(at.main.text_area) == 1     # the focus card's box opened
-    assert any("Did a moment come up" in r.label for r in at.radio)
-    j = vs.load_journal(Path(tmp_path) / "bouldering")
-    assert j["checks"][mid]["state"] == "new"
+    assert not at.exception and len(at.main.text_area) == 1
     focus = vs.current_moment(j)["cards"][0]
     at.button(key=f"look-{focus}-1").click().run()
     assert not at.exception and any(c.value == "Look closer" for c in at.caption)
-    j = vs.load_journal(Path(tmp_path) / "bouldering")
+    j = vs.load_journal(j["dir"])
     assert len(vs.current_moment(j)["looked"][focus]) == 1
     at.session_state["pending_focus"] = vs.far_side(j)[0]      # a focus move from outside the bar is followed by it
     at.run()
     assert not at.exception and at.session_state["focus_pick"] == vs.far_side(j)[0]
+
+
+# ---- v5: the person read ------------------------------------------------------------------------
+def test_person_read_asks_at_most_two_short_questions_and_never_twice():
+    llm = vs.MockBackend()
+    p = vs.read_person(llm, "I want to get better at timing", "the activity", "timing")
+    assert 1 <= len(p["questions"]) <= vs.MAX_PERSON_QUESTIONS
+    assert all(q.endswith("?") and len(q.split()) <= vs.PERSON_QUESTION_WORDS for q in p["questions"])
+    p2 = vs.read_person(llm, "I want to get better at timing", "the activity", "timing",
+                        [{"q": p["questions"][0], "a": "a month, weekly"}])
+    assert p2["questions"] == [] and "a month, weekly" in p2["does"]
+    assert vs.clean_questions(["Long " + "word " * 30 + "?", "How long?", "Where", "Who with?"]) == ["How long?", "Where?"]
+
+
+def test_person_read_failure_still_opens(tmp_path):
+    class Broken(vs.MockBackend):
+        def complete(self, prompt, step="", max_tokens=0):
+            return "not json" if step == "person" else super().complete(prompt, step, max_tokens)
+    llm = Broken()
+    j = vs.open_journal("mock", llm, llm, "x", "the activity", "timing", out=str(tmp_path))
+    assert j["person"]["level"] == "" and not vs.known_moves(j) and vs.current_moment(j)
+
+
+def test_things_they_do_are_targets_but_never_cards():
+    known = vs.person_moves({"does": ["set the pace", "keep count"]})
+    assert [k["id"] for k in known] == ["p1", "p2"] and all(k["state"] == "done" for k in known)
+    mv = {"id": "m05", "op": "condition", "targets": "p2"}
+    assert vs.op_problems(mv, [], vs.MOVES_OPS, known) == []
+    assert vs.op_problems({**mv, "targets": "p9"}, [], vs.MOVES_OPS, known)
+    raw = {"when": "w", "try": "t", "why": "y", "op": "loosen", "targets": "P1"}
+    assert vs._clean_move(raw, "m01")["targets"] == "p1"
+
+
+def test_person_reaches_moves_and_later_prompts(journal):
+    j, llm = journal
+    pm = j["prompts"]["moves"]
+    assert "What you can tell about them so far" in pm and "p1: grip strength" in pm and "(p1, p2)" in pm
+    assert "makes them do anyway" in pm and "p2: take the turn when it comes round" in pm
+    assert "have nothing to do and just wait: when the turn is someone else's" in pm
+    assert "don't make the first three about grip strength itself" in pm
+    assert "already do: grip strength" in vs.build_chat_prompt(j)
+
+
+def test_close_moves_the_level_only_when_given(journal):
+    j, llm = journal
+    before = j["person"]["level"]
+    class Lv(vs.MockBackend):
+        def complete(self, prompt, step="", max_tokens=0):
+            raw = super().complete(prompt, step, max_tokens)
+            if step != "close":
+                return raw
+            d = json.loads(raw); d["level"] = "a few weeks in, comfortable off the ball"
+            return json.dumps(d)
+    _check_cards(j)
+    _reflect_all(j)
+    vs.close_moment(j, Lv())
+    assert j["person"]["level"] == "a few weeks in, comfortable off the ball" != before
+    assert j["level_history"][-1]["from"] == "close"
+
+
+def test_try_lines_reads_steps():
+    assert vs.try_lines("1. Pass.\n2. Move toward the open side.") == ["Pass.", "Move toward the open side."]
+    assert vs.try_lines("1. Pass. 2. Move.") == ["Pass.", "Move."]
+    assert vs.try_lines("Just one thing to try.") == ["Just one thing to try."]
+
+
+# ---- v5: one value per moment ---------------------------------------------------------------------
+@pytest.fixture
+def pv(tmp_path):
+    llm = vs.MockBackend()
+    j = vs.open_journal("mock", llm, llm, "I'm getting into bouldering and want stronger fingers", "bouldering",
+                        "grip strength", out=str(tmp_path), per_value=True)
+    return j, llm
+
+
+def test_values_come_from_the_model_with_their_specifics(pv):
+    j, llm = pv
+    names = [c["name"] for c in j["clusters"]]
+    assert len(names) == 8 and "Space" in names and all(len(c["moves"]) >= 3 for c in j["clusters"])
+    assert all(m.get("title") for m in vs.polygon_moves(j))
+    assert '"values": [{"name"' in j["prompts"]["moves"] and "a value, not a thing to try" in j["prompts"]["moves"]
+    assert llm.calls["name"] == 1 and "GROUP 1:" in j["prompts"]["name"][0]   # PROMPT NAME keeps the model's names
+
+
+def test_moment_one_is_the_three_for_the_idle_moment_and_later_moments_are_one_value(pv):
+    j, llm = pv
+    m = vs.current_moment(j)
+    assert m["value"] == "when the turn is someone else's"          # the moment they have nothing to do in, from the person read
+    assert m["cards"] == ["1", "2", "3"] and list(m["card_moves"].values()) == j["first"] == ["m05", "m07", "m08"]
+    assert j["first_from_moves"] == ["m05", "m07", "m10"] and j["first_why"] and "first" in j["prompts"] and llm.calls["first"] == 1
+    assert {vs.move_by_id(j, x)["for_them"] for x in j["first"]} <= {"gap", "other"}
+    assert j["current_vertex"] == vs.cluster_of_move(j, "m05")["name"] == "Space" != j["aspect_cluster"]
+    assert vs.moment_fold(j, m) == [] and m["shown"] == list(m["card_moves"].values())
+    for n in m["cards"]:
+        vs.check_move(j, vs.card_move(j, n)["id"], "new")
+        vs.set_reflection(j, n, "it came up", True)
+    vs.close_moment(j, llm)
+    m2 = vs.current_moment(j)
+    c = vs.cluster_by_name(j, m2["value"])
+    assert c and set(m2["card_moves"].values()) <= set(c["moves"]) and not set(m2["card_moves"].values()) & set(j["first"])
+    m = vs.current_moment(j)
+    for n in m["cards"]:
+        mv = vs.card_move(j, n)
+        d = mv["detail"]
+        assert d["steps"] and d["why"] and d["scene"][0].startswith("Imagine") and d["normally"] and d["experiment"]
+    md = vs.cards_markdown(j)
+    assert "Try 1 ·" in md and "Space" not in md.split("\n")[0]
+    assert all(f"· {c['name']}" not in md for c in j["clusters"])
+    assert "- id m" in m["expand"][0]["prompt"]
+
+
+def test_closing_moves_to_another_value_and_never_repeats(pv):
+    j, llm = pv
+    seen_values, seen_moves = [], set()
+    for _ in range(4):
+        m = vs.current_moment(j)
+        seen_values.append(m["value"])
+        assert not (set(m["card_moves"].values()) & seen_moves)
+        seen_moves |= set(m["card_moves"].values())
+        for n in m["cards"]:
+            vs.check_move(j, vs.card_move(j, n)["id"], "known")
+            vs.set_reflection(j, n, "it came up once", True)
+        vs.close_moment(j, llm)
+        closed = j["moments"][-2]
+        assert "CARD 1 (value: " in closed["prompt"] and "never name one" in closed["prompt"]
+        assert closed["changed"] and all(c["name"] not in closed["changed"] for c in j["clusters"])
+    assert len(set(seen_values)) == 4
+
+
+def test_staying_on_a_value_tops_it_up(pv):
+    j, llm = pv
+    class Stay(vs.MockBackend):
+        def complete(self, prompt, step="", max_tokens=0):
+            raw = super().complete(prompt, step, max_tokens)
+            if step == "close":
+                d = json.loads(raw); d["next_focus"] = None; return json.dumps(d)
+            return raw
+    first = vs.current_moment(j)
+    value = first["value"]
+    for n in first["cards"]:
+        vs.check_move(j, vs.card_move(j, n)["id"], "new")
+        vs.set_reflection(j, n, "more of this", True)
+    vs.close_moment(j, Stay())
+    m = vs.current_moment(j)
+    assert m["value"] == j["current_vertex"] == vs.cluster_of_move(j, j["first"][0])["name"] and len(m["cards"]) == 3
+    assert not set(m["card_moves"].values()) & set(first["card_moves"].values())   # three new ones, written by MORE
+
+
+def test_do_it_swaps_in_a_written_up_card(pv):
+    j, llm = pv
+    m = vs.current_moment(j)
+    done = vs.card_move(j, "2")
+    vs.check_move(j, done["id"], "done")
+    new = vs.set_reflection_prior(j, done["id"], "I do this every time", llm)
+    assert new and vs.card_move(j, "2") is new and new.get("detail")
+    assert vs.card_ready(j, "2")
+
+
+def test_chat_queues_only_things_to_try(pv):
+    j, llm = pv
+    assert vs.queue_from_update(j, {"star": [{"value": "Space", "reason": "x"}], "focus": {"value": "Pace", "reason": "y"}}) == []
+    q = vs.queue_from_update(j, {"add": [{"when": "When it's quiet", "try": "Say the next thing early.", "why": "Then it lands.",
+                                          "kind": "say", "who": "the group", "op": "extend"}]})
+    assert len(q) == 1 and q[0]["type"] == "add"
+    assert "Never name a value" in vs.build_chat_prompt(j)
+
+
+def test_expand_drops_value_talk_and_drills():
+    d, probs = vs.clean_detail({"title": "Set it up", "steps": ["Do it ten times.", "Go."], "why": ["You'll enjoy the teamwork."]}, "x")
+    assert d is None and any("drill" in p for p in probs) and any("feel or value" in p for p in probs)
+    good = {"title": "Set it up when Sam is stuck", "scene": ["Imagine you're three a side.", "Sam has it.", "You're on the left."],
+            "normally": "Normally, you might wait.", "steps": "1. Stand there. 2. Turn. 3. Move.",
+            "why": ["The other one has to go around you."], "experiment": ["Try it on the right.", "Try it later."]}
+    d, probs = vs.clean_detail(good, "x")
+    assert d and d["steps"] == ["Stand there.", "Turn.", "Move."] and not probs
+    d, probs = vs.clean_detail({**good, "scene": ["You're waiting."], "normally": ""}, "x")
+    assert d is None and any("needs a scene" in p for p in probs) and any('"normally"' in p for p in probs)
+
+
+def test_values_problems_name_what_is_wrong():
+    mv = lambda i, v, t="T": {"id": f"m{i:02d}", "value": v, "title": t,
+                              "when": "When the one beside you has it and the others are spread out"}
+    moves = [mv(i, f"V{i // 3}") for i in range(24)]
+    assert vs.values_problems(moves, "x") == []
+    moves[0]["title"] = ""
+    moves = moves[:-2]
+    probs = " ".join(vs.values_problems(moves, "x"))
+    assert "has 1 things to try" in probs and 'no "title"' in probs
+
+
+def test_a_move_is_a_moment_not_a_category():
+    moves = [{"id": f"m{i:02d}", "value": f"V{i // 3}", "title": "T", "when": "On defense"} for i in range(24)]
+    assert any("names a category, not a moment" in p for p in vs.values_problems(moves, "x"))
+
+
+def test_first_moment_skips_a_value_that_is_a_route_to_the_goal(tmp_path):
+    class Goalward(vs.MockBackend):
+        def complete(self, prompt, step="", max_tokens=0):
+            raw = super().complete(prompt, step, max_tokens)
+            if step == "moves":
+                d = json.loads(raw)
+                for v in d["values"]:
+                    v["toward_goal"] = v["name"] == "Space"   # the mock's first pick sits in Space
+                return json.dumps(d)
+            return raw
+    llm = Goalward()
+    j = vs.open_journal("mock", llm, llm, "I'm getting into bouldering and want stronger fingers", "bouldering",
+                        "grip strength", out=str(tmp_path), per_value=True)
+    assert vs.move_by_id(j, "m04")["toward_goal"] and vs.cluster_of_move(j, "m04")["name"] == "Space"
+    assert j["current_vertex"] not in ("Space", j["aspect_cluster"])
+    assert j["current_vertex"] == vs.cluster_of_move(j, "m07")["name"]     # the first gap value with a thing to do for someone else
+    assert "m05" not in j["first"] and j["first"] == ["m07", "m08", "m09"]  # nothing from the goal-ward value
+
+
+def test_cards_name_the_action_once_in_plain_words(pv):
+    j, llm = pv
+    named = [mv for mv in vs.polygon_moves(j) if mv.get("term")]
+    assert named and all(" | term " in m["expand"][0]["prompt"] for m in [vs.current_moment(j)])
+    base = {"title": "Stand still beside the one blocking your friend", "scene": ["Imagine you're three a side.", "Your friend has it.", "You're on the left."],
+            "normally": "Normally, you might wait.", "steps": ["a", "b", "c"], "why": ["x"],
+            "experiment": ["Try it on the right.", "Try it later."]}
+    d, probs = vs.clean_detail(base, "x", term="screen")
+    assert d is None and any("what the action is called" in p for p in probs)
+    d, probs = vs.clean_detail({**base, "called": "This is called a screen"}, "x", term="screen")
+    assert d is None and any("doesn't say what it is" in p for p in probs)
+    d, probs = vs.clean_detail({**base, "called": "This is called a screen: standing still beside the person blocking your friend so your friend can get past."}, "x", term="screen")
+    assert d and not probs
+    md = "\n".join(vs.detail_lines({"detail": d}))
+    assert "This is called a screen:" in md and "What it's called" not in md and "call out" not in md
+    assert vs.called_name(d["called"]) == "screen"
+    d, probs = vs.clean_detail(base, "x", term="")            # no everyday name: nothing to say
+    assert d and d["called"] == "" and not probs
+
+
+def test_words_so_far_collects_named_terms(pv):
+    j, llm = pv
+    for _ in range(3):
+        m = vs.current_moment(j)
+        for n in m["cards"]:
+            vs.check_move(j, vs.card_move(j, n)["id"], "known")
+            vs.set_reflection(j, n, "ok", True)
+        vs.close_moment(j, llm)
+    words = vs.words_so_far(j)
+    names = [w["name"] for w in words]
+    assert len(names) == len(set(names)) and all(w.get("means") for w in words)
+
+
+# The words of the one activity with a ground truth (and its neighbours) never appear in the app's code or prompts,
+# so examples written while steering by basketball can't leak into what every activity gets. The activity's name is
+# checked by test_no_activity_leak; this checks its vocabulary.
+GROUND_TRUTH_VOCAB = re.compile(
+    r"\b(screens?|box(?:ing)? out|rebound\w*|dribbl\w*|defenders?|layups?|rim|pump fake|fast break|cutter|big man|"
+    r"basket\w*|hoops?|court|teammates?|backdoor|closeout|goal-side|paint|three-point|free throw|"
+    r"pitch|wicket|serve|racket|goalkeeper|offside)\b", re.I)
+
+
+def test_no_ground_truth_vocabulary_in_the_app():
+    for path in ("value_search.py", "app.py"):
+        code = _code_text(path)
+        found = sorted({m.group(0).lower() for m in GROUND_TRUTH_VOCAB.finditer(code)})
+        assert not found, f"{path} uses words from one activity outside a comment: {found}"
+
+
+def test_per_value_prompts_use_only_the_worked_examples():
+    """The examples inside the per-value prompts come from EXAMPLE_ACTIVITIES (an instrument, a choir) and the scene
+    instructions cover activities done alone."""
+    vp = vs.PROMPT_MOVES_VALUES
+    assert "In a choir" in vp and "if they do it alone" in vp
+    assert "if they do it alone" in vs.PROMPT_EXPAND and "never by an invented name" in vs.PROMPT_EXPAND
+
+
+@pytest.mark.parametrize("text,tells", [
+    ("Your heart is pounding and you feel a bit dizzy.", False),     # a sensation is a fact of the activity
+    ("Try it when you feel extra wiped out.", False),
+    ("You'll feel your legs loosen after a few minutes.", False),
+    ("You'll feel proud when it works.", True),
+    ("You'll really enjoy the long ones.", True),
+    ("It gives you a sense of belonging.", True),
+    ("It's deeply satisfying.", True),
+])
+def test_value_tell_is_a_promised_payoff_not_a_sensation(text, tells):
+    assert vs.tells_value(text) is tells
+
+
+def test_ordinary_english_is_not_a_label():
+    d, probs = vs.clean_detail({"title": "Finish with a kick", "scene": ["Imagine you're on your last loop.", "The bench is ahead.", "Your breathing is hard."],
+                                "normally": "Normally, you might jog it in.", "builds_on": "You already pay attention to how you finish.",
+                                "steps": ["a", "b", "c"], "why": ["The legs have more than they say."],
+                                "experiment": ["Try it on a hill.", "Try it earlier."]}, "x")
+    assert d and not probs
+
+
+def test_person_read_keeps_what_the_activity_forces_and_where_they_wait():
+    llm = vs.MockBackend()
+    p = vs.read_person(llm, "I want to get better at timing, I go twice a week with a group", "the activity", "timing")
+    assert p["defaults"] == ["take the turn when it comes round"] and p["idle"] == ["when the turn is someone else's"]
+    known = vs.person_moves(p)
+    assert [k["try"] for k in known][-1] == "take the turn when it comes round" and known[-1]["default"]
+    assert not known[0]["default"]
+
+
+def test_first_moment_prefers_a_gap_over_what_they_already_do(tmp_path):
+    """The model's first pick sits in a value they already take part in; the first moment opens on a gap instead."""
+    class AlreadyFirst(vs.MockBackend):
+        def complete(self, prompt, step="", max_tokens=0):
+            raw = super().complete(prompt, step, max_tokens)
+            if step == "moves":
+                d = json.loads(raw)
+                for v in d["values"]:
+                    v["for_them"] = {"Space": "already", "The other side": "gap"}.get(v["name"], v["for_them"])
+                return json.dumps(d)
+            if step == "first":   # the model insists on a pick from a value they already take part in
+                return json.dumps({"first": ["m04", "m13", "m18"], "why": "x"})
+            return raw
+    llm = AlreadyFirst()
+    j = vs.open_journal("mock", llm, llm, "x", "the activity", "timing", out=str(tmp_path), per_value=True)
+    assert vs.move_by_id(j, "m04")["for_them"] == "already" and vs.move_by_id(j, "m13")["for_them"] == "gap"
+    assert llm.calls["first"] == 2                                            # named in the re-ask, then repaired
+    assert "m04" not in j["first"] and j["first"][:2] == ["m13", "m18"]
+    assert j["current_vertex"] == vs.cluster_of_move(j, "m13")["name"]
+
+
+def test_first_three_rules_live_in_code():
+    mv = lambda i, v, **kw: {"id": f"m{i:02d}", "value": v, "title": "T", "who": "the group", "kind": "do",
+                             "for_them": "gap", "for_whom": "self",
+                             "when": "When the one beside you has it and the others are spread out", **kw}
+    moves = [mv(i, f"V{i // 3}") for i in range(24)]
+    moves[4]["for_whom"] = "other"
+    assert vs.first_problems(moves, ["m03", "m04", "m05"], "x") == []
+    for i in range(3):
+        moves[i]["for_them"] = "goal"
+    probs = " ".join(vs.first_problems(moves, ["m00", "m04", "m05"], "x"))
+    assert "m00" in probs and "their goal" in probs
+    probs = " ".join(vs.first_problems(moves, ["m06", "m07", "m08"], "x"))
+    assert "done for someone else" in probs
+    for i in (6, 7):
+        moves[i]["kind"] = "notice"
+    assert any("things to do" in p for p in vs.first_problems(moves, ["m06", "m07", "m08"], "x"))
+    alone = [dict(m, who="solo") for m in moves]
+    assert not any("someone else" in p for p in vs.first_problems(alone, ["m06", "m07", "m08"], "x"))
+    # a solo activity with a little company (a few things with others), or one done only against an opponent: no such rule
+    mostly_alone = [dict(m, who="one other" if i < 4 else "solo") for i, m in enumerate(moves)]
+    assert not vs.partners_involved(mostly_alone) and not any("someone else" in p for p in vs.first_problems(mostly_alone, ["m06", "m07", "m08"], "x"))
+    versus = [dict(m, who="the other side") for m in moves]
+    assert not vs.partners_involved(versus)
+    assert vs.partners_involved(moves)
+    assert vs.repair_first(moves, ["m00", "m04", "m05"]) == ["m04", "m05", "m03"]   # the goal pick goes; the first gap "do" fills in
+
+

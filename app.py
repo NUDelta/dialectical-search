@@ -60,11 +60,50 @@ haven't moved by the time you close a moment, the app suggests where to look nex
 it and asks you to keep or deny it. Kept changes apply when you close the moment."""
 
 
+ABOUT_PER_VALUE = """**What this is.** You named something you want to get better at. That's a fine goal, and this app
+takes it seriously. Each moment it also gives you three specific things to try that open up other parts of the
+activity, picked from what you've told it about where you are.
+
+**Each card** is something to do inside the activity as you actually do it: the situation it comes up in, the steps,
+and why it works. Nothing to practise on the side, nothing to finish.
+
+**Moments.** Before you go, answer the question on each card. Then go do the activity. When you're back, say whether
+a moment came up and what happened, then close the moment. The next three are picked from what you wrote. Moments can
+take days or weeks; nothing is lost when you close the tab."""
+
+
 # ---- state: which journal is open ------------------------------------------------------
 def open_journal(d: str | None) -> None:
     st.session_state.journal_dir = d
-    for key in ("extracted", "answer", "pending_focus", "pending_check", "confirm_close"):
+    for key in ("extracted", "answer", "person", "pending_focus", "pending_check", "confirm_close"):
         st.session_state.pop(key, None)
+    if d:
+        st.session_state.follow_journal = True   # the sidebar switches to the backend this journal was made with
+
+
+BACKEND_LABEL = {v: k for k, v in BACKENDS.items()}
+
+
+def follow_journal_backend() -> None:
+    """Runs before the sidebar's widgets are drawn. A fresh session (a refresh, a reopened tab, a reconnect)
+    would otherwise fall back to the radio's default; instead, an open journal keeps the backend and model it
+    was made with, so a Claude journal stays on Claude."""
+    if not st.session_state.get("_backend_init"):
+        st.session_state._backend_init = True
+        default = os.getenv("LLM_BACKEND", "claude")
+        st.session_state.run_with = BACKEND_LABEL.get(default, BACKEND_LABEL["claude"])
+    if not st.session_state.pop("follow_journal", False):
+        return
+    d = st.session_state.get("journal_dir")
+    if not (d and Path(d, "journal.json").exists()):
+        return
+    j0 = vs.load_journal(d)
+    kind0 = j0.get("backend")
+    if kind0 not in BACKEND_LABEL:
+        return
+    st.session_state.run_with = BACKEND_LABEL[kind0]
+    if kind0 != "mock" and j0.get("final_model"):
+        st.session_state[f"model-{kind0}"] = j0["final_model"]
 
 
 def journal() -> dict | None:
@@ -77,8 +116,11 @@ def journal() -> dict | None:
 # ---- sidebar: which model runs the prompts, journals, researcher notes ------------------
 with st.sidebar:
     st.header("Setup")
-    kind = BACKENDS[st.radio("Run with", list(BACKENDS))]
-    model = st.text_input("Model", DEFAULT_MODELS[kind], key=f"model-{kind}") if kind != "mock" else None
+    follow_journal_backend()
+    kind = BACKENDS[st.radio("Run with", list(BACKENDS), key="run_with")]
+    if kind != "mock":
+        st.session_state.setdefault(f"model-{kind}", DEFAULT_MODELS[kind])
+    model = st.text_input("Model", key=f"model-{kind}") if kind != "mock" else None
     embed_model = None
     if kind == "local":
         st.caption("Make sure Ollama is running and the model name matches `ollama list`.")
@@ -116,6 +158,13 @@ with st.sidebar:
             vs.save_notes(j_side, notes)
             st.success("Saved.")
         st.caption(f"Folder: `{j_side['dir']}`")
+        if j_side.get("per_value"):   # v5: participants never see the polygon or the value a moment is about
+            with st.expander("Hidden polygon (researcher only)"):
+                mside = vs.current_moment(j_side)
+                if mside:
+                    st.caption(f"This moment's value: **{mside.get('value')}**")
+                st.image((Path(j_side["dir"]) / "polygon.png").read_bytes())
+                st.caption("Values in polygon order: " + " · ".join(j_side["order"]))
 
 
 def backend():
@@ -167,11 +216,30 @@ if not j:
         if not aspect:
             aspect = st.text_input(f"What's one thing you want to get better at in {activity or 'it'}?")
         if activity and aspect:
-            with st.spinner("Thinking about what else this activity might hold for you…"):
-                llm = backend()
-                new = vs.open_journal(kind, llm, llm, st.session_state.answer, activity, aspect, JOURNALS_DIR, order_mode)
-            open_journal(new["dir"])
-            st.rerun()
+            # v5: read where they are first; only if that read is unsure, ask its one or two short questions.
+            if "person" not in st.session_state:
+                with st.spinner("Reading your answer…"):
+                    st.session_state.person = vs.read_person(backend(), st.session_state.answer, activity, aspect)
+            person = st.session_state.person
+            go = not person["questions"]
+            if person["questions"]:
+                st.write("Two quick questions so the suggestions fit you. A few words each is plenty; skip any you like.")
+                with st.form("person_questions", border=False):
+                    replies = [st.text_input(q, key=f"pq-{i}") for i, q in enumerate(person["questions"])]
+                    go = st.form_submit_button("Continue", type="primary")
+                if go:
+                    qa = [{"q": q, "a": a.strip()} for q, a in zip(person["questions"], replies)]
+                    with st.spinner("…"):
+                        asked = person["questions"]
+                        person = vs.read_person(backend(), st.session_state.answer, activity, aspect, qa)
+                        person["questions"] = asked
+            if go:
+                with st.spinner("Thinking about what else this activity might hold for you…"):
+                    llm = backend()
+                    new = vs.open_journal(kind, llm, llm, st.session_state.answer, activity, aspect, JOURNALS_DIR,
+                                          order_mode, person=person, per_value=True)
+                open_journal(new["dir"])
+                st.rerun()
     st.stop()
 
 
@@ -207,42 +275,57 @@ def on_focus() -> None:
         st.session_state.pending_focus = pick
 
 
+per_value = bool(j.get("per_value"))
 st.markdown(f"**{j['activity']} · {j['aspect']}**" + (" <small>for now</small>" if for_now else ""), unsafe_allow_html=True)
-# A keyed widget keeps its own value across reruns and ignores a changed default, so when the focus moved outside the
-# bar (a close, a kept focus or reframe) or a tap deselected it, the value is set here before the bar is drawn.
-if st.session_state.get("focus_pick") != current:
-    st.session_state["focus_pick"] = current
-st.segmented_control("Your focus (move it whenever you like)", order, format_func=label, key="focus_pick",
-                     on_change=on_focus, selection_mode="single")
-
-# ---- the polygon, its caption, and the info popover --------------------------------------
-img_col, side_col = st.columns([3, 2], vertical_alignment="top")
-with img_col:
-    st.image((Path(j["dir"]) / "polygon.png").read_bytes())
-    cap, info = st.columns([6, 1], vertical_alignment="center")
-    cap.caption(f"Each point is something {j['activity']} offers. Points next to each other are alike. "
-                f"Your focus is at the top; rings mark values you've had on a card, ★ marks what resonated, "
-                f"✓ marks a value with something you already do.")
-    with info.popover("", icon=":material/info:", help="What this is and how it works"):
-        st.markdown(ABOUT)
-with side_col:
-    st.markdown(f"**Moment {m['number']}**" if m else "**No open moment**")
+if per_value:   # v5: no focus bar, no polygon; the moment's note and three things to try
+    st.markdown(f"#### Moment {m['number']}" if m else "#### No open moment")
     if m and m.get("changed"):
         st.markdown(m["changed"])
     if m and m.get("note"):
         st.caption(m["note"])
-    st.caption(f"{vs.reflections_done(j)} of {vs.REFLECTIONS_RECOMMENDED} reflections written.")
-    kept = [q for q in (m["queued"] if m else []) if q["status"] == "kept"]
-    if kept:
-        st.markdown("**Queued for the end of this moment**")
-        for q in kept:
-            st.markdown(f"- {vs.describe_change(q)}")
+    with st.popover("How this works", icon=":material/info:"):
+        st.markdown(ABOUT_PER_VALUE)
+# A keyed widget keeps its own value across reruns and ignores a changed default, so when the focus moved outside the
+# bar (a close, a kept focus or reframe) or a tap deselected it, the value is set here before the bar is drawn.
+if not per_value and st.session_state.get("focus_pick") != current:
+    st.session_state["focus_pick"] = current
+if not per_value:
+    st.segmented_control("Your focus (move it whenever you like)", order, format_func=label, key="focus_pick",
+                         on_change=on_focus, selection_mode="single")
+
+# ---- the polygon, its caption, and the info popover --------------------------------------
+if not per_value:   # v4 page only: the polygon and its side column
+    img_col, side_col = st.columns([3, 2], vertical_alignment="top")
+    with img_col:
+        st.image((Path(j["dir"]) / "polygon.png").read_bytes())
+        cap, info = st.columns([6, 1], vertical_alignment="center")
+        cap.caption(f"Each point is something {j['activity']} offers. Points next to each other are alike. "
+                    f"Your focus is at the top; rings mark values you've had on a card, ★ marks what resonated, "
+                    f"✓ marks a value with something you already do.")
+        with info.popover("", icon=":material/info:", help="What this is and how it works"):
+            st.markdown(ABOUT)
+    with side_col:
+        st.markdown(f"**Moment {m['number']}**" if m else "**No open moment**")
+        if m and m.get("changed"):
+            st.markdown(m["changed"])
+        if m and m.get("note"):
+            st.caption(m["note"])
+        st.caption(f"{vs.reflections_done(j)} of {vs.REFLECTIONS_RECOMMENDED} reflections written.")
+        kept = [q for q in (m["queued"] if m else []) if q["status"] == "kept"]
+        if kept:
+            st.markdown("**Queued for the end of this moment**")
+            for q in kept:
+                st.markdown(f"- {vs.describe_change(q)}")
 
 
 # ---- cards --------------------------------------------------------------------------------
 def move_block(mv: dict) -> None:
     st.markdown(f"**When** {mv['when']}")
-    st.markdown(f"**Try** {mv['try']}")
+    steps = vs.try_lines(mv["try"])
+    if len(steps) > 1:   # v5: a "try" may be two or three short steps
+        st.markdown("**Try**\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
+    else:
+        st.markdown(f"**Try** {mv['try']}")
     st.markdown(f"**Why** {mv['why']}")
 
 
@@ -251,7 +334,7 @@ def check_block(mv: dict) -> None:
     ck = j["checks"].get(mv["id"]) or {}
     base = j["checks"].get(ck["of"]) if ck.get("of") else None   # a modifying move: the answer that put it here is the done move's
     if base:
-        st.caption(f"Thought of this before? {vs.CHECK_LABELS.get(base.get('state'), vs.CHECK_LABELS['done'])}")
+        st.caption(f"{vs.CHECK_QUESTION} {vs.CHECK_LABELS.get(base.get('state'), vs.CHECK_LABELS['done'])}")
         if base.get("reflection_prior"):
             st.caption(f"{vs.PRIOR_QUESTION} {base['reflection_prior']}")
         return
@@ -260,12 +343,12 @@ def check_block(mv: dict) -> None:
         def on_check(key=key, mid=mv["id"]):
             st.session_state.pending_check = (mid, st.session_state.get(key))
 
-        st.segmented_control("Have you thought of this before?", list(vs.CHECK_LABELS.values()), key=key,
-                             on_change=on_check, selection_mode="single")
+        st.radio(vs.CHECK_QUESTION, list(vs.CHECK_LABELS.values()), key=key, index=None, on_change=on_check)
+        st.caption("Answer this first; then there's a box for what happened.")
         if st.session_state.get("check_error"):
             st.caption(st.session_state.pop("check_error"))
         return
-    st.caption(f"Thought of this before? {vs.CHECK_LABELS[ck['state']]}")
+    st.caption(f"{vs.CHECK_QUESTION} {vs.CHECK_LABELS[ck['state']]}")
     if ck["state"] == "done" and not ck.get("modified_by"):
         if ck.get("modify"):
             st.caption("Nothing came back to build on this one yet; the card keeps what you already do.")
@@ -346,25 +429,67 @@ def card(name: str, heading: str, live: bool) -> None:
                        else "The reflection box opens once you've answered the question above.")
 
 
-st.subheader("Your focus")
-card(cards[0], "Focus", live=True)
-if current != cards[0]:
-    st.caption(f"You've moved your focus to {vs.display_name(by_name[current])}. This moment's three cards stay as "
-               f"they were when it opened; the next moment will start from {vs.display_name(by_name[current])}.")
+def pv_card(name: str, i: int) -> None:
+    """v5: one of the moment's three specific things to try, written up; no value name anywhere."""
+    mv = vs.card_move(j, name)
+    if not mv:
+        return
+    with st.container(border=True):
+        st.markdown(f"#### {i}. {vs.card_title(mv)}")
+        of = (j["checks"].get(mv["id"]) or {}).get("of")
+        if of and vs.move_by_id(j, of):
+            st.caption(f"✓ You already do: {vs.card_title(vs.move_by_id(j, of))}. Here's a way to take it further.")
+        for block in vs.detail_lines(mv):
+            st.markdown(block)
+        more = vs.detail_more_lines(mv)
+        if more:
+            with st.expander("What to experiment with"):
+                for block in more:
+                    st.markdown(block)
+        if not m:
+            return
+        check_block(mv)
+        if vs.card_ready(j, name):
+            with st.form(key=f"reflect-{name}-{mv['id']}-{m['number']}", border=False):
+                t = m.get("transfer", {}).get(name)
+                answer = st.radio(vs.transfer_question(mv), ["Yes", "No"], index=None if t is None else (0 if t else 1),
+                                  horizontal=True)
+                text = st.text_area("What happened? What did it feel like?", value=m["reflections"].get(name, ""), height=110,
+                                    placeholder="What did you notice? What happened that you didn't expect?")
+                if st.form_submit_button("Save reflection"):
+                    vs.set_reflection(j, name, text, transfer=None if answer is None else answer == "Yes")
+                    st.rerun()
 
-st.subheader("Next to you")
-c1, c2 = st.columns(2)
-with c1:
-    card(cards[1], "Next to you", live=True)
-with c2:
-    card(cards[2], "Next to you", live=True)
 
-if further:
-    with st.expander("Further around"):
-        cols = st.columns(len(further))
-        for col, n in zip(cols, further):
-            with col:
-                card(n, "Further around", live=False)
+if per_value:
+    for i, n in enumerate(cards, 1):
+        pv_card(n, i)
+    words = vs.words_so_far(j)
+    if words:   # v5: the names for things, so they can talk about what they're doing
+        with st.expander(f"Words so far ({len(words)})"):
+            for t in words:
+                st.markdown(f"- **{t['name']}**" + (f": {t['means']}" if t.get("means") else ""))
+
+if not per_value:
+    st.subheader("Your focus")
+    card(cards[0], "Focus", live=True)
+    if current != cards[0]:
+        st.caption(f"You've moved your focus to {vs.display_name(by_name[current])}. This moment's three cards stay as "
+                   f"they were when it opened; the next moment will start from {vs.display_name(by_name[current])}.")
+
+    st.subheader("Next to you")
+    c1, c2 = st.columns(2)
+    with c1:
+        card(cards[1], "Next to you", live=True)
+    with c2:
+        card(cards[2], "Next to you", live=True)
+
+    if further:
+        with st.expander("Further around"):
+            cols = st.columns(len(further))
+            for col, n in zip(cols, further):
+                with col:
+                    card(n, "Further around", live=False)
 
 
 # ---- queued changes that didn't come from a chat turn (the pipeline, the close, rollovers) ------
@@ -418,7 +543,8 @@ if m:
 
 # ---- chat ---------------------------------------------------------------------------------
 st.subheader("Talk it through")
-st.caption("Say what's going on with the activity, what resonates, or push back. If something belongs on the "
+st.caption("Ask about one of the cards, say what's going on, or push back." if per_value else
+           "Say what's going on with the activity, what resonates, or push back. If something belongs on the "
            "polygon, it gets queued here for you to keep or deny; nothing changes until you close the moment.")
 queued_by_id = {q["id"]: q for q in (m["queued"] if m else [])}
 for turn in j["chat"]:
@@ -439,7 +565,8 @@ if text := st.chat_input("Your message"):
 with st.expander("Moments", expanded=False):
     for past in reversed(j["moments"]):
         state = "open" if past["closed"] is None else f"closed {past['closed'][:10]}"
-        st.markdown(f"**Moment {past['number']}** · {state} · focus {vs.display_name(by_name.get(past['current_vertex'], {'name': past['current_vertex']}))}")
+        st.markdown(f"**Moment {past['number']}** · {state}" + ("" if per_value else
+                    f" · focus {vs.display_name(by_name.get(past['current_vertex'], {'name': past['current_vertex']}))}"))
         if past.get("changed"):
             st.markdown(past["changed"])
         for n in past["cards"]:
@@ -447,7 +574,8 @@ with st.expander("Moments", expanded=False):
             r = past["reflections"].get(n)
             t = past.get("transfer", {}).get(n)
             if r or t is not None:
-                bits = [f"**{vs.display_name(by_name.get(n, {'name': n}))}**" + (f" ({vs.short(mv['try'], 60)})" if mv else "")]
+                bits = ([f"**{vs.card_title(mv)}**"] if per_value else
+                        [f"**{vs.display_name(by_name.get(n, {'name': n}))}**" + (f" ({vs.short(mv['try'], 60)})" if mv else "")])
                 if t is not None:
                     bits.append(f"a moment came up: {'yes' if t else 'no'}")
                 if r:

@@ -55,3 +55,31 @@ Kept here as the negative case for the situated-rate check (spec §9, item 2). N
 
 - Phase vocabulary used in the tags (with the ball / without the ball / defending / after the shot / transition / all) is the annotator's, for coverage-by-phase. The model will produce its own phases for the activity; the eval doesn't map between them.
 - `g02`, `g16` and the three mentality items are the list's vaguer entries. In v4 terms they're closer to cluster names than to moves; a run that produces a *move* inside them (a specific when/try/why) should count as covering them.
+
+## Values, as Travis framed them (10/25)
+
+The polygon a good run should roughly reproduce for a beginner who only shoots and defends. Each is a value; the app should put three or so specific, named actions under each (Travis's examples: boxing someone out, setting screens, cutting to the hoop), and each moment should be one value's specifics. Eval only, like everything in this file.
+
+- spacing
+- getting open
+- court vision
+- talking
+- being a good teammate
+- defense
+- hustle
+- rebounding
+- making shots
+- ball movement
+
+## Goal state for the first moment (10/26)
+
+Travis's own test of the app, in his words: paste the answer below, answer the two short questions as below, and the first moment should be **setting screens, boxing out, and making cuts**, "because these are all part of the game that I do not focus on because the app can infer that I am new to the game and am only focusing on shooting and say defending". Eval only: `evals/run_goal_state.py` scores a run against this block by the keywords; the app never reads it.
+
+```yaml
+answer: "I am wanting to play basketball, but I am really bad when playing games and I think it's because I can't make any shots into the goal. I want to start making shots into the goal so people will pass to me"
+answers: ["I'm newer to it; I play once or twice a week", "Smaller games"]
+first_moment:
+  screen: ["screen", "beside a teammate's defender", "beside your teammate's defender", "next to your teammate's defender", "beside a teammate's guard"]
+  box out: ["box out", "back to your player", "back on your player", "back to your man", "back on your man", "back into", "between your player and the goal when a shot", "between your player and the hoop when a shot"]
+  cut: ["cut", "when your defender looks away", "when your defender watches the ball", "when your defender turns"]
+```
