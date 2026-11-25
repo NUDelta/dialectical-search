@@ -1,7 +1,6 @@
-openai             # only used as a client for a local OpenAI-compatible server (Ollama / LM Studio): chat + embeddings
-numpy              # clustering (agglomerative, centroids), the polygon order, the eval's cosines
-matplotlib         # draws the polygon
+anthropic>=2.8     # the Claude API backend (the default)
+openai             # only as a client for a local OpenAI-compatible server (Ollama / LM Studio)
+psycopg[binary]    # the Postgres journal store (only used when DATABASE_URL is set)
 python-dotenv      # optional: read settings from .env
-rich               # optional: pretty Markdown in the terminal
-streamlit>=1.45    # the website (app.py); needs st.segmented_control and st.popover(icon=...)
-pytest             # optional: `pytest -q` runs test_value_search.py
+streamlit>=1.45    # the website (app.py)
+pytest             # optional: `pytest -q` runs test_value_tree.py

@@ -1,5 +1,2 @@
-[server]
-address = "localhost"   # the website is for your own machine; nothing is deployed
-
 [browser]
 gatherUsageStats = false

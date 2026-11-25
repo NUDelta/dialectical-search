@@ -1,586 +1,440 @@
 """
-Author: Claude, for Travis
-Date: 10/20/26
+Dialectical Search v6: the website. Run:  streamlit run app.py   (http://localhost:8501)
 
-The website version of value_search.py (v4: moves), built with Streamlit.
+Everything the app decides lives in value_tree.py; this file only draws it. The page re-runs top to
+bottom on every click; the journal lives on disk (journals/<slug>/journal.json) and is reloaded each time,
+so a round can stay open for days.
 
-Run:   streamlit run app.py        # http://localhost:8501
+The page:
+  1. no journal open: the search box (Travis's wording, value_tree.SEARCH_PROMPT)
+  2. follow-up questions, if the model had any (asked once)
+  3. a round: what changed since last time, then 2-3 cards (a retry shows the app's reply on top)
+  4. after doing the activity: free feedback per card -> guided questions per card + general feedback
+     -> "Close this round" (the next round opens)
+  5. past rounds, folded
+Privacy: participants see no sidebar and can only reach their own journal, through its private link
+(?j=<key>, set after the first answer; bookmark it to come back). The sidebar (backend, every journal,
+the researcher view of the hidden tree and profile) appears only on ?researcher=1 after entering
+RESEARCHER_PASSWORD (env var or Streamlit secret). With no password set, it can't be unlocked.
+Participants use the backend in DTR_BACKEND (default: api).
 
-This whole file re-runs from top to bottom every time the user clicks or types something.
-The only thing that has to survive those re-runs is which journal is open; the journal itself
-lives on disk (journals/<slug>/journal.json) and is reloaded on every run, so closing the tab
-loses nothing and a moment can stay open for weeks.
-
-The page, top to bottom:
-  1. title line (activity · aspect), and a menu bar of values: choosing one moves your focus (always allowed)
-  2. the polygon image (only the polygon), a one-line caption, and an info popover
-  3. "Your focus": the value, the thing to try on its card (When / Try / Why), the reflection box
-  4. "Next to you": two cards of the same shape
-  5. "Further around": folded, two cards, no boxes
-  6. queued changes that didn't come from chat (keep / deny)
-  7. "Close this moment": appears once there are enough reflections
-  8. chat, with queued-change cards (Keep / Deny) under the replies they came from
-  9. "Moments": the history, folded
-The sidebar: backend settings, the journal picker, researcher notes.
+TEMPORARY: PILOT MODE (for a one-off test session on 11/13/26; see the note at the top of value_tree.py).
+A journal started in pilot mode (j["mode"] == "pilot") shows a review form under the cards in place of
+steps 4 above: testers judge each suggestion and say what they'd have wanted instead, then get the next
+round as if they had done every card. The real flow below is unchanged and is what a "study" journal
+gets. Everything pilot-only is marked PILOT.
 """
 
+import csv
+import hmac
+import importlib
+import io
+import json
 import os
-from pathlib import Path
+import re
+import sys
+import threading
+import traceback
 
 import streamlit as st
 
-import value_search as vs  # all the prompts and pipeline steps live there
+import value_tree as vt
 
-st.set_page_config(page_title="Dialectical Activity Search", layout="wide")
-
-BACKENDS = {"Ollama (local)": "local", "Claude (my plan, just me)": "claude", "Mock (no model, for testing)": "mock"}
-DEFAULT_MODELS = {"claude": os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5"),
-                  "local": os.getenv("LOCAL_MODEL", "qwen3:8b")}
-ORDER_MODES = {"Embeddings (local or mock)": "embed", "The model's own grouping and order": "model"}
-JOURNALS_DIR = os.getenv("JOURNALS_DIR", "journals")
-
-ABOUT = """**What this is.** You named something you want to get better at. That's a fine goal, and this app
-takes it seriously. It also lays out the other things the activity offers, as a polygon: each point is one
-value, and points next to each other are alike in what they ask of you. Your focus is at the top.
-
-**Cards.** Each card shows one thing to try inside the activity, the way someone who has done it for years
-would put it: the situation it comes up in, the thing to try, and the reason they'd give. Nothing to practise
-apart from the activity, nothing to finish.
-
-**Moments.** The app works in moments. A moment opens with three cards: your focus and the two beside it.
-Go do the activity. When you come back, say whether a moment came up to try each one, write a reflection on
-each (two is enough, three is better), then close the moment. Only then does the polygon change, and the
-page tells you what changed and why. Moments can take days or weeks; nothing is lost when you close the tab.
-
-**Moving around.** The menu bar at the top moves your focus wherever you like, whenever you like. If you
-haven't moved by the time you close a moment, the app suggests where to look next from what you wrote.
-
-**Chat.** The chat is for talking through the activity. If something comes up that belongs on the polygon
-(something you do that isn't there yet, something that resonates, a better word for a value), the app queues
-it and asks you to keep or deny it. Kept changes apply when you close the moment."""
+st.set_page_config(page_title="Dialectical Search", layout="centered")
 
 
-ABOUT_PER_VALUE = """**What this is.** You named something you want to get better at. That's a fine goal, and this app
-takes it seriously. Each moment it also gives you three specific things to try that open up other parts of the
-activity, picked from what you've told it about where you are.
-
-**Each card** is something to do inside the activity as you actually do it: the situation it comes up in, the steps,
-and why it works. Nothing to practise on the side, nothing to finish.
-
-**Moments.** Before you go, answer the question on each card. Then go do the activity. When you're back, say whether
-a moment came up and what happened, then close the moment. The next three are picked from what you wrote. Moments can
-take days or weeks; nothing is lost when you close the tab."""
-
-
-# ---- state: which journal is open ------------------------------------------------------
-def open_journal(d: str | None) -> None:
-    st.session_state.journal_dir = d
-    for key in ("extracted", "answer", "person", "pending_focus", "pending_check", "confirm_close"):
-        st.session_state.pop(key, None)
-    if d:
-        st.session_state.follow_journal = True   # the sidebar switches to the backend this journal was made with
+def reload_changed_modules() -> None:
+    """After a push, Streamlit Cloud runs the new app.py but keeps the modules it had already imported, so
+    the page ran against an old value_tree (seen twice on 11/12/26: stale behaviour, then an error). Reload
+    a module of ours whenever its file has changed since it was loaded, and drop anything cached from it."""
+    lock = sys.__dict__.setdefault("_dtr_reload_lock", threading.Lock())   # one lock for every visitor
+    with lock:
+        for name in ("value_tree", "mock_backend"):
+            module = sys.modules.get(name)
+            if module is None:
+                continue
+            changed = os.path.getmtime(module.__file__)
+            if getattr(module, "_file_time", None) != changed:
+                importlib.reload(module)
+                module._file_time = changed
+                st.cache_resource.clear()
 
 
-BACKEND_LABEL = {v: k for k, v in BACKENDS.items()}
+reload_changed_modules()
+
+BACKENDS = {"Claude API (default)": "api", "Ollama (local)": "local", "Claude (my plan, just me)": "claude",
+            "Mock (no model, for testing)": "mock"}
 
 
-def follow_journal_backend() -> None:
-    """Runs before the sidebar's widgets are drawn. A fresh session (a refresh, a reopened tab, a reconnect)
-    would otherwise fall back to the radio's default; instead, an open journal keeps the backend and model it
-    was made with, so a Claude journal stays on Claude."""
-    if not st.session_state.get("_backend_init"):
-        st.session_state._backend_init = True
-        default = os.getenv("LLM_BACKEND", "claude")
-        st.session_state.run_with = BACKEND_LABEL.get(default, BACKEND_LABEL["claude"])
-    if not st.session_state.pop("follow_journal", False):
-        return
-    d = st.session_state.get("journal_dir")
-    if not (d and Path(d, "journal.json").exists()):
-        return
-    j0 = vs.load_journal(d)
-    kind0 = j0.get("backend")
-    if kind0 not in BACKEND_LABEL:
-        return
-    st.session_state.run_with = BACKEND_LABEL[kind0]
-    if kind0 != "mock" and j0.get("final_model"):
-        st.session_state[f"model-{kind0}"] = j0["final_model"]
+SECRETS_PROBLEM = ""   # why the Streamlit secrets couldn't be read, without any secret values
 
 
-def journal() -> dict | None:
-    d = st.session_state.get("journal_dir")
-    if d and Path(d, "journal.json").exists():
-        return vs.load_journal(d)
-    return None
+def setting(name: str, default: str = "") -> str:
+    """An env var, or a Streamlit secret of the same name (for hosted deploys)."""
+    global SECRETS_PROBLEM
+    if os.getenv(name):
+        return os.environ[name]
+    try:
+        value = st.secrets.get(name)
+    except FileNotFoundError:   # no secrets at all (normal locally, where .env is used)
+        return default
+    except Exception as e:      # usually the Secrets box isn't valid TOML (e.g. KEY=value without quotes)
+        where = re.search(r"line \d+(, column \d+)?", str(e))
+        SECRETS_PROBLEM = f"{type(e).__name__}" + (f" at {where.group(0)}" if where else "")
+        return default
+    return default if value is None else str(value)
 
 
-# ---- sidebar: which model runs the prompts, journals, researcher notes ------------------
-with st.sidebar:
-    st.header("Setup")
-    follow_journal_backend()
-    kind = BACKENDS[st.radio("Run with", list(BACKENDS), key="run_with")]
-    if kind != "mock":
-        st.session_state.setdefault(f"model-{kind}", DEFAULT_MODELS[kind])
-    model = st.text_input("Model", key=f"model-{kind}") if kind != "mock" else None
-    embed_model = None
-    if kind == "local":
-        st.caption("Make sure Ollama is running and the model name matches `ollama list`.")
-        embed_model = st.text_input("Embedding model", os.getenv("EMBED_MODEL", "nomic-embed-text"),
-                                    help="Used to cluster the moves and order the polygon. With Ollama: `ollama pull nomic-embed-text`.")
-    if kind == "claude":
-        st.caption("Uses your own Claude login via the `claude` command. Not for other people.")
-    order_mode = ORDER_MODES[st.radio("Group and order by", list(ORDER_MODES),
-                                      help="Embeddings: the things to try are clustered on what they ask of you, and "
-                                           "neighbours on the polygon are the most alike clusters. Model: the naming "
-                                           "prompt groups and orders them itself.")]
-    if kind == "claude" and order_mode == "embed":
-        st.caption("The `claude` command can't embed, so the model's grouping and order will be used.")
+# hosted deploys keep keys in Streamlit secrets; value_tree and the SDKs read the environment
+for _name in ("ANTHROPIC_API_KEY", "DATABASE_URL", "API_MODEL", "API_EFFORT"):
+    if not os.getenv(_name) and setting(_name):
+        os.environ[_name] = setting(_name)
 
-    st.divider()
-    st.subheader("Journals")
-    found = vs.list_journals(JOURNALS_DIR)
-    labels = {f["dir"]: f"{f['activity']} · {f['state']}" for f in found}
-    options = ["Start something new"] + list(labels)
-    current_dir = st.session_state.get("journal_dir")
-    idx = options.index(current_dir) if current_dir in options else 0
-    choice = st.radio("Open", options, index=idx, format_func=lambda d: labels.get(d, d), label_visibility="collapsed")
-    if (choice if choice != "Start something new" else None) != current_dir:
-        open_journal(None if choice == "Start something new" else choice)
-        st.rerun()
+RESEARCHER_PASSWORD = setting("RESEARCHER_PASSWORD")
+vt.MODE = setting("DTR_MODE", vt.MODE)   # PILOT: "pilot" (the temporary default) or "study" (the real flow)
+PUBLIC_BACKEND = setting("DTR_BACKEND", "api")
+DEFAULT_MODELS = {"api": os.getenv("API_MODEL", "claude-sonnet-5-5"), "local": os.getenv("LOCAL_MODEL", "qwen3.5:9b"),
+                  "claude": os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5"), "mock": "mock"}
 
-    j_side = journal()
-    if j_side and vs.journal_version(j_side) >= 4:
-        st.divider()
-        st.subheader("Researcher notes")
-        st.caption("Saved to notes.md next to this journal.")
-        notes = st.text_area("Notes", value=vs.load_notes(j_side), key=f"notes-{j_side['slug']}", height=180,
-                             label_visibility="collapsed")
-        if st.button("Save notes"):
-            vs.save_notes(j_side, notes)
-            st.success("Saved.")
-        st.caption(f"Folder: `{j_side['dir']}`")
-        if j_side.get("per_value"):   # v5: participants never see the polygon or the value a moment is about
-            with st.expander("Hidden polygon (researcher only)"):
-                mside = vs.current_moment(j_side)
-                if mside:
-                    st.caption(f"This moment's value: **{mside.get('value')}**")
-                st.image((Path(j_side["dir"]) / "polygon.png").read_bytes())
-                st.caption("Values in polygon order: " + " · ".join(j_side["order"]))
+
+@st.cache_resource(show_spinner=False)
+def make_backend(kind: str, model: str):
+    """One backend per (kind, model), shared by everyone, so its connection to the model stays open
+    instead of being set up again on every click."""
+    return vt.make_backend(kind, model)
 
 
 def backend():
-    """Built when first needed and kept for these settings. Building it lazily means the page still
-    opens (and says what's missing) if, say, the openai client isn't installed."""
-    key = (kind, model, embed_model)
-    if st.session_state.get("backend_key") != key:
-        st.session_state.backend = vs.make_backend(kind, model, embed_model)
-        st.session_state.backend_key = key
-    return st.session_state.backend
+    kind = st.session_state.get("backend_kind", PUBLIC_BACKEND)
+    return make_backend(kind, st.session_state.get("model") or DEFAULT_MODELS[kind])
 
 
-# ---- actions queued by widget callbacks run here, before any widget is drawn -------------
-if st.session_state.get("pending_focus"):
-    name = st.session_state.pop("pending_focus")
-    j0 = journal()
-    if j0 and name != j0["current_vertex"]:
-        vs.move_focus(j0, name)
-if st.session_state.get("pending_check"):
-    mid, answer = st.session_state.pop("pending_check")
-    j0 = journal()
-    if j0 and answer:
-        try:
-            vs.check_move(j0, mid, answer)
-        except ValueError as e:
-            st.session_state["check_error"] = str(e)
+def setup_problem() -> str:
+    """What's missing for the participant backend, in words safe to show anyone (no secret values)."""
+    if st.session_state.get("backend_kind", PUBLIC_BACKEND) != "api" or os.getenv("ANTHROPIC_API_KEY"):
+        return ""
+    if SECRETS_PROBLEM:
+        return (f"The app's Secrets couldn't be read ({SECRETS_PROBLEM}). They must be TOML, with every value "
+                f'in quotes: ANTHROPIC_API_KEY = "sk-ant-..."')
+    return ('The app has no ANTHROPIC_API_KEY. In Manage app → Settings → Secrets, add it as TOML, with the value '
+            'in quotes and at the top level (not under a [section]): ANTHROPIC_API_KEY = "sk-ant-..."')
 
 
-# ---- no journal open: the opening question ---------------------------------------------
-st.title("Dialectical Activity Search")
-j = journal()
+def busy(label: str):
+    return st.spinner(label + " (this can take a minute)")
 
-if j and vs.journal_version(j) < 4:
-    st.warning(f"This journal was made with v{vs.journal_version(j)} of the app and can't be reopened here; "
-               f"open it in the v3 folder.")
+
+def model_step(label: str, step, *args):
+    """Run a step that calls the model. If it fails (the model service is busy, a dropped connection),
+    say so plainly and return False, so the person can press the button again; nothing they wrote is lost."""
+    try:
+        with busy(label):
+            step(*args)
+        return True
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        st.error("That didn't go through: the model was busy or took too long. Nothing you wrote was lost. "
+                 "Wait a few seconds and press the button again.")
+        return False
+
+
+# ---- who is this: a participant (default) or the researcher --------------------------------
+if st.session_state.get("slug") is None and st.query_params.get("j"):
+    st.session_state.slug = vt.find_by_key(st.query_params["j"])   # their private link
+    if st.session_state.slug is None:
+        st.query_params.clear()
+
+researcher = st.session_state.get("researcher", False)
+if not researcher and st.query_params.get("researcher") == "1":
+    with st.sidebar:
+        if not RESEARCHER_PASSWORD:
+            st.caption("Set RESEARCHER_PASSWORD to unlock the researcher view.")
+        else:
+            pw = st.text_input("Researcher password", type="password")
+            if pw and hmac.compare_digest(pw, RESEARCHER_PASSWORD):
+                st.session_state.researcher = True
+                st.rerun()
+            elif pw:
+                st.error("Wrong password.")
+
+# ---- sidebar (researcher only) ---------------------------------------------------------------
+if researcher:
+    with st.sidebar:
+        st.header("Setup")
+        names = list(BACKENDS)
+        default = next((i for i, n in enumerate(names) if BACKENDS[n] == PUBLIC_BACKEND), 0)
+        choice = st.radio("Model", names, index=default)
+        kind = BACKENDS[choice]
+        if st.session_state.get("backend_kind") != kind:
+            st.session_state.backend_kind, st.session_state.model = kind, DEFAULT_MODELS[kind]
+        if kind != "mock":
+            st.text_input("Model name", key="model")
+
+        st.subheader("Journals")
+        slugs = vt.list_journals()
+        if slugs:
+            cur = st.session_state.get("slug")
+            pick = st.selectbox("Open", slugs, index=slugs.index(cur) if cur in slugs else 0)
+            if st.button("Open journal"):
+                st.session_state.slug = pick
+                st.query_params.clear()
+                st.query_params["researcher"] = "1"
+                st.rerun()
+        if st.button("New journal"):
+            st.session_state.slug = None
+            st.query_params.clear()
+            st.query_params["researcher"] = "1"
+            st.rerun()
+
+        if st.session_state.get("slug"):
+            j_side = vt.load(st.session_state.slug)
+            with st.expander("Researcher view (hidden from participants)"):
+                if j_side.get("tree"):
+                    st.code(vt.tree_text(j_side["tree"]), language=None)
+                st.markdown("**Profile**\n\n" + vt.profile_text(j_side).replace("\n", "\n\n"))
+                if j_side.get("rounds"):
+                    r = j_side["rounds"][-1]
+                    st.markdown(f"**Round {r['number']}**: weight on the 'usually missed' query = {r['lambda']}")
+                    st.markdown("Usually missed: " + "; ".join(r["misses"]))
+                    st.markdown("Top principles: " + ", ".join(
+                        f"{j_side['tree']['principles'][p]['name']} ({s})" for p, s in r["scores"][:4]))
+                    for c in r["cards"]:
+                        st.markdown(f"- {c['action']}: {c['why_chosen']}")
+                if j_side.get("tree_problems"):
+                    st.caption("Tree problems: " + "; ".join(j_side["tree_problems"]))
+        st.subheader("Export")
+        if st.button("Prepare all journals"):
+            st.session_state.export = json.dumps(vt.export_all(), indent=2, ensure_ascii=False)
+        if st.session_state.get("export"):
+            st.download_button("Download all journals (JSON)", st.session_state.export,
+                               file_name=f"dtr-journals-{vt.now()[:10]}.json", mime="application/json")
+            st.caption("Everything: answers, cards, feedback, profiles, trees, and every prompt and model reply.")
+        if st.button("Prepare tester feedback"):   # PILOT
+            rows, out = vt.pilot_rows(), io.StringIO()
+            if rows:
+                w = csv.DictWriter(out, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            st.session_state.pilot_csv = out.getvalue()
+        if st.session_state.get("pilot_csv") is not None:
+            st.download_button("Download tester feedback (CSV)", st.session_state.pilot_csv,
+                               file_name=f"dtr-tester-feedback-{vt.now()[:10]}.csv", mime="text/csv")
+            st.caption("One row per suggestion shown to a tester: what it was, where it sits in the tree, "
+                       "their rating and what they wrote.")
+        st.caption("Storage: " + ("database" if vt.database_url() else f"files in {vt.journals_dir()}/"))
+
+        if st.button("Lock"):
+            st.session_state.researcher = False
+            st.query_params.clear()
+            st.rerun()
+
+
+# ---- 1. the search box -----------------------------------------------------------------------
+st.title("Dialectical Search")
+if setup_problem():
+    st.error(setup_problem())
     st.stop()
+slug = st.session_state.get("slug")
 
-if not j:
-    answer = st.text_area(vs.OPENING_QUESTION, height=130)
+if not slug:
+    if vt.MODE == "pilot":   # PILOT
+        st.info(vt.PILOT_INTRO)
+    answer = st.text_area(vt.SEARCH_PROMPT, height=160)
     if st.button("Search", type="primary") and answer.strip():
-        with st.spinner("Reading your answer…"):
-            st.session_state.extracted = vs.extract(backend(), answer)
-            st.session_state.answer = answer
+        started = {}
+        if model_step("Reading what you wrote", lambda: started.update(j=vt.start(backend(), answer.strip()))):
+            st.session_state.slug = started["j"]["slug"]
+            if not researcher:
+                st.query_params["j"] = started["j"]["key"]
+            st.rerun()
+    st.stop()
 
-    if "extracted" in st.session_state:
-        activity, aspect = st.session_state.extracted
-        if not activity:
-            activity = st.text_input("What's the activity or hobby?")
-        if not aspect:
-            aspect = st.text_input(f"What's one thing you want to get better at in {activity or 'it'}?")
-        if activity and aspect:
-            # v5: read where they are first; only if that read is unsure, ask its one or two short questions.
-            if "person" not in st.session_state:
-                with st.spinner("Reading your answer…"):
-                    st.session_state.person = vs.read_person(backend(), st.session_state.answer, activity, aspect)
-            person = st.session_state.person
-            go = not person["questions"]
-            if person["questions"]:
-                st.write("Two quick questions so the suggestions fit you. A few words each is plenty; skip any you like.")
-                with st.form("person_questions", border=False):
-                    replies = [st.text_input(q, key=f"pq-{i}") for i, q in enumerate(person["questions"])]
-                    go = st.form_submit_button("Continue", type="primary")
-                if go:
-                    qa = [{"q": q, "a": a.strip()} for q, a in zip(person["questions"], replies)]
-                    with st.spinner("…"):
-                        asked = person["questions"]
-                        person = vs.read_person(backend(), st.session_state.answer, activity, aspect, qa)
-                        person["questions"] = asked
-            if go:
-                with st.spinner("Thinking about what else this activity might hold for you…"):
-                    llm = backend()
-                    new = vs.open_journal(kind, llm, llm, st.session_state.answer, activity, aspect, JOURNALS_DIR,
-                                          order_mode, person=person, per_value=True)
-                open_journal(new["dir"])
-                st.rerun()
+j = vt.load(slug)
+pilot = j.get("mode") == "pilot"   # PILOT: this journal was started in the temporary test mode
+st.caption(j["activity"])
+if not researcher and j.get("key"):
+    st.caption("Bookmark this page to come back to your journal later. Keep the link private: "
+               "anyone with it can see what you wrote.")
+
+# ---- 2. follow-up questions ------------------------------------------------------------------
+if j.get("questions"):
+    st.markdown("A couple of quick questions first:")
+    with st.form("questions", border=False):
+        answers = [st.text_input(q, key=f"q{i}") for i, q in enumerate(j["questions"])]
+        go = st.form_submit_button("Continue", type="primary")
+    if go and model_step("Building your map of the activity", vt.answer_questions, backend(), j, answers):
+        st.rerun()
     st.stop()
 
 
-# ---- a journal is open ------------------------------------------------------------------
-m = vs.current_moment(j)
-order, current = j["order"], j["current_vertex"]
-by_name = {c["name"]: c for c in j["clusters"]}
-cards = m["cards"] if m else vs.moment_cards(j)
-further = vs.moment_fold(j, m)   # the next ring out from the live focus, never a cluster already on a card
-done = vs.done_clusters(j)
-for_now = bool(vs.aspect_note(j))   # a kept reframe away from the goal they came with
-
-
-shown_names = [vs.display_name(by_name[n]) for n in order]
-
-
-def label(n: str) -> str:
-    text = vs.display_name(by_name[n])
-    if shown_names.count(text) > 1 and by_name[n].get("user_name"):   # two vertices with one word: say which this is
-        text = f"{text} (was: {by_name[n]['name']})"
-    if n in j["starred"]:
-        text = "★ " + text
-    if n in done:
-        text += " ✓"
-    if by_name[n].get("later"):
-        text += " · comes after"
-    return text
-
-
-def on_focus() -> None:
-    pick = st.session_state.get("focus_pick")
-    if pick:  # a tap on the highlighted option deselects it (None): nothing to move to
-        st.session_state.pending_focus = pick
-
-
-per_value = bool(j.get("per_value"))
-st.markdown(f"**{j['activity']} · {j['aspect']}**" + (" <small>for now</small>" if for_now else ""), unsafe_allow_html=True)
-if per_value:   # v5: no focus bar, no polygon; the moment's note and three things to try
-    st.markdown(f"#### Moment {m['number']}" if m else "#### No open moment")
-    if m and m.get("changed"):
-        st.markdown(m["changed"])
-    if m and m.get("note"):
-        st.caption(m["note"])
-    with st.popover("How this works", icon=":material/info:"):
-        st.markdown(ABOUT_PER_VALUE)
-# A keyed widget keeps its own value across reruns and ignores a changed default, so when the focus moved outside the
-# bar (a close, a kept focus or reframe) or a tap deselected it, the value is set here before the bar is drawn.
-if not per_value and st.session_state.get("focus_pick") != current:
-    st.session_state["focus_pick"] = current
-if not per_value:
-    st.segmented_control("Your focus (move it whenever you like)", order, format_func=label, key="focus_pick",
-                         on_change=on_focus, selection_mode="single")
-
-# ---- the polygon, its caption, and the info popover --------------------------------------
-if not per_value:   # v4 page only: the polygon and its side column
-    img_col, side_col = st.columns([3, 2], vertical_alignment="top")
-    with img_col:
-        st.image((Path(j["dir"]) / "polygon.png").read_bytes())
-        cap, info = st.columns([6, 1], vertical_alignment="center")
-        cap.caption(f"Each point is something {j['activity']} offers. Points next to each other are alike. "
-                    f"Your focus is at the top; rings mark values you've had on a card, ★ marks what resonated, "
-                    f"✓ marks a value with something you already do.")
-        with info.popover("", icon=":material/info:", help="What this is and how it works"):
-            st.markdown(ABOUT)
-    with side_col:
-        st.markdown(f"**Moment {m['number']}**" if m else "**No open moment**")
-        if m and m.get("changed"):
-            st.markdown(m["changed"])
-        if m and m.get("note"):
-            st.caption(m["note"])
-        st.caption(f"{vs.reflections_done(j)} of {vs.REFLECTIONS_RECOMMENDED} reflections written.")
-        kept = [q for q in (m["queued"] if m else []) if q["status"] == "kept"]
-        if kept:
-            st.markdown("**Queued for the end of this moment**")
-            for q in kept:
-                st.markdown(f"- {vs.describe_change(q)}")
-
-
-# ---- cards --------------------------------------------------------------------------------
-def move_block(mv: dict) -> None:
-    st.markdown(f"**When** {mv['when']}")
-    steps = vs.try_lines(mv["try"])
-    if len(steps) > 1:   # v5: a "try" may be two or three short steps
-        st.markdown("**Try**\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
-    else:
-        st.markdown(f"**Try** {mv['try']}")
-    st.markdown(f"**Why** {mv['why']}")
-
-
-def check_block(mv: dict) -> None:
-    """The three-answer check for a move on the page, then, for "Do it", the what's-it-been-like box."""
-    ck = j["checks"].get(mv["id"]) or {}
-    base = j["checks"].get(ck["of"]) if ck.get("of") else None   # a modifying move: the answer that put it here is the done move's
-    if base:
-        st.caption(f"{vs.CHECK_QUESTION} {vs.CHECK_LABELS.get(base.get('state'), vs.CHECK_LABELS['done'])}")
-        if base.get("reflection_prior"):
-            st.caption(f"{vs.PRIOR_QUESTION} {base['reflection_prior']}")
-        return
-    key = f"check-{mv['id']}-{m['number']}"
-    if not ck.get("state"):
-        def on_check(key=key, mid=mv["id"]):
-            st.session_state.pending_check = (mid, st.session_state.get(key))
-
-        st.radio(vs.CHECK_QUESTION, list(vs.CHECK_LABELS.values()), key=key, index=None, on_change=on_check)
-        st.caption("Answer this first; then there's a box for what happened.")
-        if st.session_state.get("check_error"):
-            st.caption(st.session_state.pop("check_error"))
-        return
-    st.caption(f"{vs.CHECK_QUESTION} {vs.CHECK_LABELS[ck['state']]}")
-    if ck["state"] == "done" and not ck.get("modified_by"):
-        if ck.get("modify"):
-            st.caption("Nothing came back to build on this one yet; the card keeps what you already do.")
-        with st.form(key=f"prior-{mv['id']}", border=False):
-            text = st.text_area(vs.PRIOR_QUESTION, value=ck.get("reflection_prior", ""), height=90,
-                                placeholder="What have you noticed, doing this?")
-            if st.form_submit_button("Try again" if ck.get("modify") else "Save"):
-                with st.spinner("…"):
-                    try:
-                        vs.set_reflection_prior(j, mv["id"], text, backend())
-                    except (ValueError, RuntimeError) as e:
-                        st.session_state["check_error"] = str(e)
-                st.rerun()
-        if st.session_state.get("check_error"):
-            st.caption(st.session_state.pop("check_error"))
-    elif ck["state"] == "done" and ck.get("reflection_prior"):
-        st.caption(f"{vs.PRIOR_QUESTION} {ck['reflection_prior']}")
-
-
-def card(name: str, heading: str, live: bool) -> None:
-    c = by_name[name]
-    mv = vs.card_move(j, name)
+# ---- 3. the round ----------------------------------------------------------------------------
+def show_card(c: dict) -> None:
+    card = c["card"]
     with st.container(border=True):
-        title = vs.display_name(c) + (" ★" if name in j["starred"] else "")
-        st.markdown(f"**{heading} · {title}**" + (f"  <small>was: {c['name']}</small>" if c.get("user_name") else "")
-                    + ("  <small>· comes after</small>" if c.get("later") else ""), unsafe_allow_html=True)
-        if mv:
-            of = (j["checks"].get(mv["id"]) or {}).get("of")   # a modifying move points at the move they already do
-            if of and vs.move_by_id(j, of):
-                st.caption(f"✓ You already do: {vs.move_by_id(j, of)['try']}")
-            move_block(mv)
-            if live and m:
-                check_block(mv)
-            if not live:
-                after = vs.move_by_id(j, mv.get("after"))
-                if after:
-                    st.caption(f"Comes after: {vs.short(after['try'], 70)}")
-        if live and m:
-            for mid in m.get("looked", {}).get(name, []):
-                more = vs.move_by_id(j, mid)
-                if more:
-                    with st.container(border=True):
-                        st.caption("Look closer")
-                        move_block(more)
-                        check_block(more)
-            if name == cards[0]:
-                if st.button("Look closer", key=f"look-{name}-{m['number']}", help="The next thing to try in this part"):
-                    with st.spinner("…"):
-                        try:
-                            vs.look_closer(j, backend(), name)
-                        except (ValueError, RuntimeError) as e:
-                            st.session_state["look_error"] = str(e)
-                    st.rerun()
-                if st.session_state.get("look_error"):
-                    st.caption(st.session_state.pop("look_error"))
-        with st.expander("More on this"):
-            if c.get("inside"):
-                st.markdown(f"*{c['inside']}*")
-            if c.get("find"):
-                st.markdown(c["find"])
-            if name == cards[0] and m and m["number"] == 1 and j.get("message"):
-                st.markdown(j["message"])
-        if live and m and vs.card_ready(j, name):
-            with st.form(key=f"reflect-{name}-{m['number']}", border=False):
-                t = m.get("transfer", {}).get(name)
-                if any(sw.get("to") == mv["id"] and "transfer_before" in sw for sw in m.get("swaps", [])):
-                    st.caption("The card changed after you answered; say again whether a moment came up for what it shows now.")
-                answer = st.radio(vs.transfer_question(mv), ["Yes", "No"], index=None if t is None else (0 if t else 1),
-                                  horizontal=True)
-                text = st.text_area("After you've tried this, reflect on what happened.",
-                                    value=m["reflections"].get(name, ""), height=110,
-                                    placeholder="What did you notice? What happened that you didn't expect?")
-                if st.form_submit_button("Save reflection"):
-                    vs.set_reflection(j, name, text, transfer=None if answer is None else answer == "Yes")
-                    st.rerun()
-        elif live and m:
-            st.caption("The reflection box opens once you've saved what it's been like, doing this." if mv and mv.get("state") == "done"
-                       else "The reflection box opens once you've answered the question above.")
+        if c.get("reply"):
+            st.info(c["reply"])
+        st.markdown(f"#### {card.get('title') or j['tree']['actions'][c['action']]['name']}")
+        if card.get("scene"):
+            st.markdown("\n\n".join(card["scene"]))
+        if card.get("normally"):
+            st.markdown(card["normally"])
+        if card.get("steps"):
+            st.markdown("\n".join(s if s[:2].rstrip(".").isdigit() else f"{i}. {s}"
+                                  for i, s in enumerate(card["steps"], 1)))
+        if card.get("called"):
+            st.markdown(card["called"])
+        if card.get("key"):
+            st.markdown(f"**{card['key']}**")
+        if card.get("why"):
+            st.markdown("**Why it works.** " + " ".join(card["why"]))
+        if card.get("fits"):
+            st.markdown(card["fits"])
+        if card.get("enough"):
+            st.caption(card["enough"])
+        if card.get("experiment") or card.get("watch"):
+            with st.expander("Other times to try it"):
+                st.markdown("\n".join(f"- {e}" for e in card.get("experiment", [])))
+                if card.get("watch"):
+                    st.markdown(f"*Watch for:* {card['watch']}")
 
 
-def pv_card(name: str, i: int) -> None:
-    """v5: one of the moment's three specific things to try, written up; no value name anywhere."""
-    mv = vs.card_move(j, name)
-    if not mv:
-        return
-    with st.container(border=True):
-        st.markdown(f"#### {i}. {vs.card_title(mv)}")
-        of = (j["checks"].get(mv["id"]) or {}).get("of")
-        if of and vs.move_by_id(j, of):
-            st.caption(f"✓ You already do: {vs.card_title(vs.move_by_id(j, of))}. Here's a way to take it further.")
-        for block in vs.detail_lines(mv):
-            st.markdown(block)
-        more = vs.detail_more_lines(mv)
-        if more:
-            with st.expander("What to experiment with"):
-                for block in more:
-                    st.markdown(block)
-        if not m:
-            return
-        check_block(mv)
-        if vs.card_ready(j, name):
-            with st.form(key=f"reflect-{name}-{mv['id']}-{m['number']}", border=False):
-                t = m.get("transfer", {}).get(name)
-                answer = st.radio(vs.transfer_question(mv), ["Yes", "No"], index=None if t is None else (0 if t else 1),
-                                  horizontal=True)
-                text = st.text_area("What happened? What did it feel like?", value=m["reflections"].get(name, ""), height=110,
-                                    placeholder="What did you notice? What happened that you didn't expect?")
-                if st.form_submit_button("Save reflection"):
-                    vs.set_reflection(j, name, text, transfer=None if answer is None else answer == "Yes")
-                    st.rerun()
+rnd = vt.current_round(j)
+prev = j["rounds"][-2] if len(j["rounds"]) > 1 else None
+if prev and prev.get("summary") and not pilot:
+    lines = vt.summary_text(j, prev["summary"])
+    if lines:
+        st.success("Since last time: " + " ".join(lines))
 
 
-if per_value:
-    for i, n in enumerate(cards, 1):
-        pv_card(n, i)
-    words = vs.words_so_far(j)
-    if words:   # v5: the names for things, so they can talk about what they're doing
-        with st.expander(f"Words so far ({len(words)})"):
-            for t in words:
-                st.markdown(f"- **{t['name']}**" + (f": {t['means']}" if t.get("means") else ""))
-
-if not per_value:
-    st.subheader("Your focus")
-    card(cards[0], "Focus", live=True)
-    if current != cards[0]:
-        st.caption(f"You've moved your focus to {vs.display_name(by_name[current])}. This moment's three cards stay as "
-                   f"they were when it opened; the next moment will start from {vs.display_name(by_name[current])}.")
-
-    st.subheader("Next to you")
-    c1, c2 = st.columns(2)
-    with c1:
-        card(cards[1], "Next to you", live=True)
-    with c2:
-        card(cards[2], "Next to you", live=True)
-
-    if further:
-        with st.expander("Further around"):
-            cols = st.columns(len(further))
-            for col, n in zip(cols, further):
-                with col:
-                    card(n, "Further around", live=False)
+def card_title(c: dict) -> str:
+    return c["card"].get("title") or j["tree"]["actions"][c["action"]]["name"]
 
 
-# ---- queued changes that didn't come from a chat turn (the pipeline, the close, rollovers) ------
-def queued_card(q: dict) -> None:
-    with st.container(border=True):
-        reason = f" — {q['reason']}" if q.get("reason") else ""
-        text = q.get("text") or vs.describe_change(q)
-        if q["status"] == "pending":
-            a, b, c = st.columns([5, 1, 1], vertical_alignment="center")
-            a.markdown(f"**Queued:** {text}{reason}")
-            if b.button("Keep", key=f"keep-{q['id']}"):
-                vs.decide_queued(j, q["id"], True, backend())
-                st.rerun()
-            if c.button("Deny", key=f"deny-{q['id']}"):
-                vs.decide_queued(j, q["id"], False, backend())
+def show_past_rounds() -> None:
+    past = [r for r in j["rounds"] if r.get("closed")]
+    if past:
+        with st.expander(f"Past rounds ({len(past)})"):
+            for r in reversed(past):
+                st.markdown(f"**Round {r['number']}**")
+                for c in r["cards"]:
+                    if pilot:   # PILOT: what they said about the suggestion
+                        rv = c.get("review") or {}
+                        said = "; ".join(x for x in (f"{rv['rating']}/5" if rv.get("rating") else "",
+                                                     rv.get("helps", ""), rv.get("instead", "")) if x)
+                        st.markdown(f"- *{card_title(c)}*: {said or '(nothing written)'}")
+                    else:
+                        st.markdown(f"- *{card_title(c)}*: {c['free'] or '(nothing written)'}")
+                if r["general"]:
+                    st.markdown(f"- *Anything else:* {r['general']}")
+
+
+if not rnd["cards"]:   # nothing left within reach (in the pilot, every card counts as done)
+    st.info("There are no more suggestions that fit right now. Thank you for going through these.")
+    show_past_rounds()
+    st.stop()
+
+if pilot and j.get("finished"):   # PILOT
+    st.success("Thank you. Your feedback is saved, and you can close this page.")
+    if st.button("Keep going: show me these suggestions again"):
+        j.pop("finished")
+        vt.save(j)
+        st.rerun()
+    show_past_rounds()
+    st.stop()
+
+st.subheader(f"Round {rnd['number']}: " + ("suggestions" if pilot else "try these the next time you do it"))
+if pilot and rnd["number"] > 1:   # PILOT: say that the app moved on as if they had done the last round
+    st.info(vt.PILOT_MOVED_ON)
+for c in rnd["cards"]:
+    show_card(c)
+
+st.divider()
+
+if pilot:
+    # ---- PILOT (temporary): judge the suggestions instead of trying them ---------------------
+    activity = j["activity"]
+    st.subheader("What do you think of these suggestions?")
+    st.caption("You don't need to try them. Read them as someone fairly new to this activity would, and say "
+               "how good they are as suggestions. Short answers are fine, and you can skip any question.")
+    with st.form(f"review-{rnd['number']}", border=False):
+        answers = {}
+        for c in rnd["cards"]:
+            rv, key = c.get("review") or {}, f"{rnd['number']}-{c['action']}"
+            st.markdown(f"#### {card_title(c)}")
+            rating = st.radio(vt.fill(vt.PILOT_RATING, activity=activity), [1, 2, 3, 4, 5], horizontal=True,
+                              index=rv["rating"] - 1 if rv.get("rating") else None, key=f"rate-{key}")
+            st.caption(vt.PILOT_SCALE)
+            helps = st.text_area(vt.fill(vt.PILOT_HELPS, activity=activity), value=rv.get("helps", ""), height=90,
+                                 key=f"helps-{key}")
+            instead = st.text_area(vt.PILOT_INSTEAD, value=rv.get("instead", ""), height=90, key=f"instead-{key}")
+            answers[c["action"]] = {"rating": rating, "helps": helps.strip(), "instead": instead.strip()}
+        st.markdown("#### Overall")
+        general = rnd.get("review") or {}
+        deeper = st.text_area(vt.fill(vt.PILOT_DEEPER, activity=activity), value=general.get("deeper", ""),
+                              height=110, key=f"deeper-{rnd['number']}")
+        other = st.text_area(vt.PILOT_OTHER, value=general.get("other", ""), height=90, key=f"other-{rnd['number']}")
+        st.caption(vt.PILOT_NEXT)
+        col1, col2 = st.columns(2)
+        finish = col1.form_submit_button("Save and finish")
+        more = col2.form_submit_button("Save and see the next suggestions", type="primary")
+    if finish or more:
+        for c in rnd["cards"]:
+            c["review"] = {**answers[c["action"]], "time": vt.now()}
+        rnd["review"] = {"deeper": deeper.strip(), "other": other.strip(), "time": vt.now()}
+        if finish:
+            j["finished"] = vt.now()
+        vt.save(j)   # what they wrote is stored before the model is asked for anything
+        if finish or model_step("Picking the next suggestions", vt.review_round, backend(), j):
+            st.rerun()
+    show_past_rounds()
+    st.stop()
+
+# ---- 4. the real flow: feedback after doing the activity ---------------------------------------
+stage = "guided" if rnd["cards"][0]["guided_q"] else "free"
+
+if stage == "free":
+    st.subheader("After you've done the activity")
+    with st.form("free", border=False):
+        texts = {}
+        for c in rnd["cards"]:
+            texts[c["action"]] = st.text_area(f"**{card_title(c)}.** {vt.FREE_QUESTION}", value=c["free"], height=120,
+                                              key=f"free-{rnd['number']}-{c['action']}")
+        col1, col2 = st.columns(2)
+        save_only = col1.form_submit_button("Save for now")
+        next_step = col2.form_submit_button("Next", type="primary")
+    if save_only or next_step:
+        for c in rnd["cards"]:
+            c["free"] = texts[c["action"]].strip()
+        vt.save(j)
+        if next_step:
+            if not any(c["free"] for c in rnd["cards"]):
+                st.warning("Write about at least one of them first.")
+                st.stop()
+            if model_step("Thinking of a few questions", vt.ask_guided, backend(), j):
+                vt.save(j)
                 st.rerun()
         else:
-            st.markdown(f"**{q['status'].capitalize()}:** {text}{reason}")
-
-
-chat_qids = {qid for turn in j["chat"] for qid in turn.get("queued", []) if turn.get("moment") == (m["number"] if m else None)}
-orphans = [q for q in (m["queued"] if m else []) if q["id"] not in chat_qids and q["status"] == "pending"]
-if orphans:
-    st.subheader("For you to keep or deny")
-    for q in orphans:
-        queued_card(q)
-
-# ---- close this moment ---------------------------------------------------------------------
-ok, msg = vs.can_close(j)
-if m:
-    if not ok:
-        st.caption(msg)
-    elif msg and not st.session_state.get("confirm_close"):
-        st.warning(msg)
-        b1, b2 = st.columns([1, 1])
-        if b1.button("Move on", type="primary"):
-            st.session_state.confirm_close = True
             st.rerun()
-        b2.caption("Or write the third reflection first.")
-    else:
-        if st.button(f"Close moment {m['number']}", type="primary"):
-            with st.spinner("Reading your reflections…"):
-                try:
-                    vs.close_moment(j, backend())
-                except (ValueError, RuntimeError) as e:
-                    st.session_state["close_error"] = str(e)
-            st.session_state.pop("confirm_close", None)
+else:
+    st.subheader("A few more questions")
+    with st.form("guided", border=False):
+        for c in rnd["cards"]:
+            st.markdown(f"**{card_title(c)}**")
+            st.caption(f"You wrote: {c['free'] or '(nothing)'}")
+            for i, q in enumerate(c["guided_q"]):
+                c["guided_a"][i] = st.text_area(q, value=c["guided_a"][i], height=90,
+                                                key=f"g-{rnd['number']}-{c['action']}-{i}")
+        general = st.text_area(vt.GENERAL_QUESTION, value=rnd["general"], height=110, key=f"gen-{rnd['number']}")
+        col1, col2 = st.columns(2)
+        save_only = col1.form_submit_button("Save for now")
+        close = col2.form_submit_button("Close this round", type="primary")
+    if save_only or close:
+        rnd["general"] = general.strip()
+        for c in rnd["cards"]:
+            c["guided_a"] = [a.strip() for a in c["guided_a"]]
+        vt.save(j)
+        if not close or model_step("Reading what you wrote and picking what's next", vt.close_round, backend(), j):
             st.rerun()
-        if st.session_state.get("close_error"):
-            st.caption(st.session_state.pop("close_error"))
 
-# ---- chat ---------------------------------------------------------------------------------
-st.subheader("Talk it through")
-st.caption("Ask about one of the cards, say what's going on, or push back." if per_value else
-           "Say what's going on with the activity, what resonates, or push back. If something belongs on the "
-           "polygon, it gets queued here for you to keep or deny; nothing changes until you close the moment.")
-queued_by_id = {q["id"]: q for q in (m["queued"] if m else [])}
-for turn in j["chat"]:
-    with st.chat_message(turn["role"]):
-        st.markdown(turn["text"])
-        for qid in turn.get("queued", []):
-            q = queued_by_id.get(qid)
-            if not q or turn.get("moment") != (m["number"] if m else None):
-                continue
-            queued_card(q)
-
-if text := st.chat_input("Your message"):
-    with st.spinner("…"):
-        vs.chat_turn(j, backend(), text)
-    st.rerun()
-
-# ---- moments: the history -------------------------------------------------------------------
-with st.expander("Moments", expanded=False):
-    for past in reversed(j["moments"]):
-        state = "open" if past["closed"] is None else f"closed {past['closed'][:10]}"
-        st.markdown(f"**Moment {past['number']}** · {state}" + ("" if per_value else
-                    f" · focus {vs.display_name(by_name.get(past['current_vertex'], {'name': past['current_vertex']}))}"))
-        if past.get("changed"):
-            st.markdown(past["changed"])
-        for n in past["cards"]:
-            mv = vs.move_by_id(j, past.get("card_moves", {}).get(n))
-            r = past["reflections"].get(n)
-            t = past.get("transfer", {}).get(n)
-            if r or t is not None:
-                bits = ([f"**{vs.card_title(mv)}**"] if per_value else
-                        [f"**{vs.display_name(by_name.get(n, {'name': n}))}**" + (f" ({vs.short(mv['try'], 60)})" if mv else "")])
-                if t is not None:
-                    bits.append(f"a moment came up: {'yes' if t else 'no'}")
-                if r:
-                    bits.append(r)
-                st.markdown("- " + " · ".join(bits))
-        if past.get("note"):
-            st.caption(past["note"])
-        st.divider()
+# ---- 5. past rounds --------------------------------------------------------------------------
+show_past_rounds()
