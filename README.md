@@ -9,8 +9,14 @@ next round is chosen from what is still missing.
 The app is written so that it knows no activity in advance. Everything about basketball, viola or watercolor
 comes from the model at run time, and a test fails if any prompt names an activity.
 
-This README describes **v7**, the current version, which is what the files at the top of the repo are. Each
-earlier version is one commit in the history (see [Version history](#version-history)).
+> **Where the live app comes from.** The website,
+> [dialectical-search.streamlit.app](https://dialectical-search.streamlit.app), is deployed from Travis's own
+> repo, [traviskim1/dialectical-search](https://github.com/traviskim1/dialectical-search), and not from
+> [NUDelta/dialectical-search](https://github.com/NUDelta/dialectical-search). NUDelta's copy is the lab's
+> record, with every version from v1 on. Both get the same code on every deploy (see [Deploying](#deploying)).
+
+This README describes **v7**, the current version, which is what the files at the top of the repo are. In
+NUDelta's copy each earlier version is one commit in the history (see [Version history](#version-history)).
 
 - [The flow of a session](#the-flow-of-a-session)
 - [The value tree](#the-value-tree)
@@ -20,6 +26,7 @@ earlier version is one commit in the history (see [Version history](#version-his
 - [Model calls and timing](#model-calls-and-timing)
 - [How the code is laid out](#how-the-code-is-laid-out)
 - [Running it](#running-it)
+- [Deploying](#deploying)
 - [Version history](#version-history)
 
 ---
@@ -266,6 +273,20 @@ pytest -q                  # the tests, on the mock model
 
 Set `DTR_BACKEND=mock` in `.env` to click through without a model. Online (Streamlit Cloud), put the same
 settings in the app's Secrets. Never commit `.env` or `.streamlit/secrets.toml`.
+
+## Deploying
+
+```mermaid
+flowchart LR
+    L["Local v7 folder<br/>commit on main"] -- "./deploy.sh" --> N["NUDelta/dialectical-search<br/>lab record, v1-v7 history"]
+    L -- "./deploy.sh<br/>same files, same message" --> W["traviskim1/dialectical-search<br/>deploy repo"]
+    W -- "Streamlit redeploys<br/>on every push" --> S(["dialectical-search.streamlit.app"])
+```
+
+Commit, then run `./deploy.sh`. It pushes `main` to NUDelta (remote `origin`) and puts a commit with the same
+files and message on top of the deploy repo's own history (remote `website`), which has the v6 commits the app
+ran on before. Streamlit Cloud redeploys on every push to the deploy repo, so don't deploy while people are
+using the app. If the app looks stale after a push, use Manage app → Reboot app in Streamlit Cloud.
 
 ## Version history
 
